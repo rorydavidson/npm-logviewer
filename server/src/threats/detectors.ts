@@ -519,6 +519,8 @@ export function defaultConfig(): import("./types.js").ThreatConfig {
     },
     // Off by default: blocking *.php would break any proxy host that serves PHP.
     blockedPaths: { block: false, autoBan: false, patterns: [...DEFAULT_BLOCKED_PATTERNS] },
+    // Off by default: it makes outbound requests, so it is opt-in.
+    suggestions: { enabled: false, email: true },
     exceptions: [],
     rules,
   };

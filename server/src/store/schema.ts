@@ -110,6 +110,22 @@ CREATE TABLE IF NOT EXISTS banned_ip (
   strikes    INTEGER NOT NULL DEFAULT 1
 );
 
+-- Detection patterns proposed by the daily suggestion job, waiting for the
+-- operator to accept or dismiss them. Nothing here is applied until accepted.
+CREATE TABLE IF NOT EXISTS rule_suggestion (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  target      TEXT NOT NULL,
+  pattern     TEXT NOT NULL,
+  source      TEXT NOT NULL,
+  reason      TEXT NOT NULL,
+  evidence    TEXT NOT NULL,
+  status      TEXT NOT NULL DEFAULT 'pending',
+  notified    INTEGER NOT NULL DEFAULT 0,
+  created_ts  INTEGER NOT NULL,
+  updated_ts  INTEGER NOT NULL,
+  UNIQUE(target, pattern)
+);
+
 -- How many times each target has been auto-banned, kept after a ban expires
 -- so a repeat offender gets a longer ban next time.
 CREATE TABLE IF NOT EXISTS ban_strike (

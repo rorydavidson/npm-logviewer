@@ -72,6 +72,13 @@ export interface ThreatConfig {
     /** See blockedPaths.ts for the pattern format. */
     patterns: string[];
   };
+  /** Daily rule suggestions from trusted lists and your own traffic. */
+  suggestions: {
+    /** Run the daily job (fetches public lists over HTTPS). */
+    enabled: boolean;
+    /** Email new suggestions to alertEmail. */
+    email: boolean;
+  };
   /** IPs or CIDR ranges to ignore in all detectors (e.g. your own address). */
   exceptions: string[];
   rules: Record<string, RuleConfig>;

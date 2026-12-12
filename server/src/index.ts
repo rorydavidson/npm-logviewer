@@ -11,6 +11,7 @@ import { Settings } from "./store/settings.js";
 import { Mailer } from "./threats/mailer.js";
 import { BlockedPaths } from "./threats/blockedPaths.js";
 import { InstantBanner } from "./threats/instantBan.js";
+import { SuggestionService } from "./suggestions/service.js";
 import { ThreatEngine } from "./threats/engine.js";
 import { BanStore } from "./bans/store.js";
 import { BanEnforcer } from "./bans/enforcer.js";
@@ -94,6 +95,22 @@ async function main(): Promise<void> {
   );
   watcher.on("access-entry", (e) => instantBans.handle(e));
 
+  // Daily rule suggestions: opt-in, emailed, applied only when accepted.
+  const suggestions = new SuggestionService({
+    db: store.db,
+    settings,
+    mailer,
+    getConfig: () => engine.getConfig(),
+    setConfig: (cfg) => engine.setConfig(cfg),
+    onConfigChanged: () => {
+      instantBans.refresh();
+      void engine.evaluate();
+    },
+    siteUrl: config.siteUrl,
+    log: (msg, extra) => app.log.info({ ...(extra as object) }, msg),
+  });
+  suggestions.start();
+
   const ctx: AppCtx = {
     config,
     store,
@@ -105,6 +122,7 @@ async function main(): Promise<void> {
     bans,
     blockedPaths,
     instantBans,
+    suggestions,
   };
   await registerRoutes(app, ctx);
 
@@ -143,6 +161,7 @@ async function main(): Promise<void> {
     app.log.info({ signal }, "shutting down");
     hosts.stop();
     engine.stop();
+    suggestions.stop();
     await watcher.stop();
     // Ban anything still queued so a restart does not let it slip through.
     await instantBans.flush().catch(() => {});

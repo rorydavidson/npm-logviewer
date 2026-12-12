@@ -112,6 +112,14 @@ export function sanitizeThreatConfig(input: unknown): ThreatConfig {
         200,
       ).filter(isValidBlockedPattern),
     },
+    suggestions: {
+      enabled:
+        typeof raw.suggestions?.enabled === "boolean"
+          ? raw.suggestions.enabled
+          : base.suggestions.enabled,
+      email:
+        typeof raw.suggestions?.email === "boolean" ? raw.suggestions.email : base.suggestions.email,
+    },
     exceptions: asStringList(raw.exceptions, 1000, 64),
     rules,
   };
