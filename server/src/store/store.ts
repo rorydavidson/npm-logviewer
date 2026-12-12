@@ -103,6 +103,40 @@ export class Store {
       `CREATE INDEX IF NOT EXISTS idx_access_client_net ON access_log (client_net, ts)`,
     );
     this.#migrateIngestState();
+    this.#migrateBanExpiry();
+  }
+
+  /**
+   * Add expiry and strike columns to the ban list. Auto-bans made before bans
+   * could expire were permanent; they now get a finite life like new ones, so
+   * the list stops growing forever. Each keeps at least a day of grace, and
+   * counts as one strike so a repeat offender is banned for longer next time.
+   */
+  #migrateBanExpiry(): void {
+    const cols = this.db
+      .prepare(`PRAGMA table_info(banned_ip)`)
+      .all() as unknown as Array<{ name: string }>;
+    if (cols.some((c) => c.name === "expires_ts")) return;
+    const now = Date.now();
+    this.db.exec("BEGIN");
+    try {
+      this.db.exec(`ALTER TABLE banned_ip ADD COLUMN expires_ts INTEGER`);
+      this.db.exec(`ALTER TABLE banned_ip ADD COLUMN strikes INTEGER NOT NULL DEFAULT 1`);
+      this.db
+        .prepare(
+          `UPDATE banned_ip SET expires_ts = MAX(created_ts + @longest, @now + @grace)
+            WHERE auto = 1`,
+        )
+        .run({ longest: 30 * 86_400_000, grace: 86_400_000, now });
+      this.db.exec(
+        `INSERT OR IGNORE INTO ban_strike (ip, strikes, last_ts)
+           SELECT ip, 1, created_ts FROM banned_ip WHERE auto = 1`,
+      );
+      this.db.exec("COMMIT");
+    } catch (err) {
+      this.db.exec("ROLLBACK");
+      throw err;
+    }
   }
 
   /**

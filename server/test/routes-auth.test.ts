@@ -29,7 +29,15 @@ function fakeCtx(): AppCtx {
         return activeUsers.has(email) ? { email } : null;
       },
     },
-    bans: { canReload: false, canWrite: false, list: () => [] },
+    bans: {
+      canReload: false,
+      canWrite: false,
+      status: { pending: false, lastReloadTs: null, ok: null, message: null },
+      list: () => [],
+      hitsSinceBan: () => new Map(),
+    },
+    engine: { getConfig: () => ({ autoBan: { durationsHours: [] } }) },
+    instantBans: { activeRules: [] },
   } as unknown as AppCtx;
 }
 

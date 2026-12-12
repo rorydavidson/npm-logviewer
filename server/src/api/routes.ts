@@ -16,6 +16,7 @@ import type { BanService } from "../bans/service.js";
 import { DETECTORS } from "../threats/detectors.js";
 import { invalidBlockedPatterns, sanitizeThreatConfig } from "../threats/validate.js";
 import type { BlockedPaths } from "../threats/blockedPaths.js";
+import type { InstantBanner } from "../threats/instantBan.js";
 import { geoForSubject, targetsForSubject } from "../threats/enrich.js";
 import { lookupGeo } from "../ingest/geo.js";
 import type { Severity } from "../threats/types.js";
@@ -37,6 +38,7 @@ export interface AppCtx {
   mailer: Mailer;
   bans: BanService;
   blockedPaths: BlockedPaths;
+  instantBans: InstantBanner;
 }
 
 function num(v: unknown, fallback: number): number {
@@ -55,7 +57,8 @@ export function pageParams(q: Record<string, string>): { limit: number; offset: 
 }
 
 export async function registerRoutes(app: FastifyInstance, ctx: AppCtx): Promise<void> {
-  const { config, store, npm, hosts, watcher, engine, mailer, bans, blockedPaths } = ctx;
+  const { config, store, npm, hosts, watcher, engine, mailer, bans, blockedPaths, instantBans } =
+    ctx;
   const db = store.db;
 
   const revocations = new SessionRevocations(db);
@@ -299,7 +302,7 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppCtx): Promise
       id: d.id,
       title: d.title,
       description: d.description,
-      editable: d.editable,
+      editable: { ...d.editable, instantBan: Boolean(d.instantFields) },
     })),
   }));
 
@@ -318,6 +321,7 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppCtx): Promise
     const clean = sanitizeThreatConfig(req.body);
     engine.setConfig(clean);
     await blockedPaths.apply();
+    instantBans.refresh();
     // Re-evaluate immediately so the UI reflects the new rules.
     void engine.evaluate();
     return { ok: true, config: clean };
@@ -329,24 +333,62 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppCtx): Promise
   });
 
   // --- ban list ------------------------------------------------------------
-  app.get("/api/bans", async () => ({
-    canReload: bans.canReload,
-    canWrite: bans.canWrite,
-    bans: bans.list().map((b) => ({ ...b, ...geoForSubject(db, b.ip) })),
-  }));
+  app.get("/api/bans", async () => {
+    const now = Date.now();
+    const day = 86_400_000;
+    const list = bans.list(now);
+    const hits = bans.hitsSinceBan(now - day);
+    const rows = list.map((b) => {
+      const h = hits.get(b.ip);
+      return {
+        ...b,
+        ...geoForSubject(db, b.ip),
+        hits: h?.hits ?? 0,
+        hits24h: h?.hits24h ?? 0,
+        lastHitTs: h?.lastHitTs ?? null,
+      };
+    });
+    return {
+      canReload: bans.canReload,
+      canWrite: bans.canWrite,
+      reload: bans.status,
+      instantRules: instantBans.activeRules,
+      durationsHours: engine.getConfig().autoBan.durationsHours,
+      summary: {
+        active: list.length,
+        auto: list.filter((b) => b.auto).length,
+        permanent: list.filter((b) => b.expiresTs === null).length,
+        expiringSoon: list.filter((b) => b.expiresTs !== null && b.expiresTs - now < day).length,
+        newToday: list.filter((b) => now - b.createdTs < day).length,
+        repeatOffenders: list.filter((b) => b.strikes > 1).length,
+        blockedHits24h: rows.reduce((sum, r) => sum + r.hits24h, 0),
+      },
+      bans: rows,
+    };
+  });
 
   app.post("/api/bans", async (req, reply) => {
-    const { ip, reason } = (req.body ?? {}) as { ip?: string; reason?: string };
+    const { ip, reason, durationHours } = (req.body ?? {}) as {
+      ip?: string;
+      reason?: string;
+      durationHours?: number | null;
+    };
     if (!ip || typeof ip !== "string") {
       return reply.code(400).send({ error: "ip required" });
     }
+    const hours = Number(durationHours);
+    const durationMs =
+      durationHours != null && Number.isFinite(hours) && hours > 0
+        ? Math.min(hours, 87_600) * 3_600_000
+        : null;
     const result = await bans.ban(ip, {
       reason: typeof reason === "string" ? reason.slice(0, 200) : "manual",
       auto: false,
       now: Date.now(),
+      durationMs,
     });
     if (!result.ok) return reply.code(400).send({ error: result.reason });
-    return { ok: true };
+    return { ok: true, expiresTs: result.expiresTs ?? null };
   });
 
   app.delete("/api/bans/:ip", async (req) => {
@@ -358,7 +400,13 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppCtx): Promise
   // Re-write the nginx deny file from the full list (e.g. after fixing perms).
   app.post("/api/bans/sync", async () => {
     await bans.sync();
-    return { ok: true, canWrite: bans.canWrite, canReload: bans.canReload };
+    bans.requestReload();
+    return {
+      ok: true,
+      canWrite: bans.canWrite,
+      canReload: bans.canReload,
+      reload: bans.status,
+    };
   });
 
   app.post("/api/threats/test-email", async () => {

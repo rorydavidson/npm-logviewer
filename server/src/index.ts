@@ -10,6 +10,7 @@ import { Watcher } from "./ingest/watcher.js";
 import { Settings } from "./store/settings.js";
 import { Mailer } from "./threats/mailer.js";
 import { BlockedPaths } from "./threats/blockedPaths.js";
+import { InstantBanner } from "./threats/instantBan.js";
 import { ThreatEngine } from "./threats/engine.js";
 import { BanStore } from "./bans/store.js";
 import { BanEnforcer } from "./bans/enforcer.js";
@@ -62,6 +63,7 @@ async function main(): Promise<void> {
     banEnforcer,
     (target) => (engine.getConfig().exceptions ?? []).some((e) => rangesOverlap(target, e)),
     (msg, extra) => app.log.info({ ...(extra as object) }, msg),
+    () => engine.getConfig().autoBan.durationsHours,
   );
   engine.setBanService(bans);
   // Reconcile the nginx snippet with the full stored list on boot, then
@@ -73,16 +75,24 @@ async function main(): Promise<void> {
     bans.sync().catch((err) => app.log.warn({ err }, "ban reconcile failed"));
   }, 5 * 60_000);
   banReconcile.unref();
+  // Lift expired bans promptly; a no-op (no write, no reload) when none are due.
+  const banSweep = setInterval(() => {
+    bans.sweep().catch((err) => app.log.warn({ err }, "ban expiry sweep failed"));
+  }, 60_000);
+  banSweep.unref();
 
-  // Never-served paths: an nginx 444 snippet plus instant bans on ingest.
-  const blockedPaths = new BlockedPaths(
+  // Never-served paths: an nginx 444 snippet. Instant bans: clients that hit
+  // a blocked path or an instant-ban rule are banned as their lines arrive.
+  const blockedPaths = new BlockedPaths(() => engine.getConfig(), banEnforcer);
+  blockedPaths.apply().catch((err) => app.log.warn({ err }, "blocked paths sync failed"));
+  const instantBans = new InstantBanner(
+    store.db,
     () => engine.getConfig(),
     bans,
-    banEnforcer,
+    blockedPaths,
     (msg, extra) => app.log.info({ ...(extra as object) }, msg),
   );
-  blockedPaths.apply().catch((err) => app.log.warn({ err }, "blocked paths sync failed"));
-  watcher.on("access-entry", (e) => blockedPaths.handle(e));
+  watcher.on("access-entry", (e) => instantBans.handle(e));
 
   const ctx: AppCtx = {
     config,
@@ -94,6 +104,7 @@ async function main(): Promise<void> {
     mailer,
     bans,
     blockedPaths,
+    instantBans,
   };
   await registerRoutes(app, ctx);
 
@@ -134,7 +145,8 @@ async function main(): Promise<void> {
     engine.stop();
     await watcher.stop();
     // Ban anything still queued so a restart does not let it slip through.
-    await blockedPaths.flush().catch(() => {});
+    await instantBans.flush().catch(() => {});
+    await banEnforcer.settle().catch(() => {});
     await app.close();
     store.close();
     npm.close();

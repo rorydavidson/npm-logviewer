@@ -1,7 +1,4 @@
-import type { AccessEntry } from "../types.js";
-import type { BanService } from "../bans/service.js";
 import type { BanEnforcer } from "../bans/enforcer.js";
-import { classifyIp, ipMatchesAny } from "../ingest/networks.js";
 import type { ThreatConfig } from "./types.js";
 
 /**
@@ -65,50 +62,33 @@ export function requestPath(uri: string): string {
   return p.replace(/\/{2,}/g, "/");
 }
 
-const FLUSH_MS = 2_000;
-
 /**
- * Keeps the nginx block snippet in step with the config and bans clients that
- * request a blocked path as their log lines are ingested.
+ * Keeps the nginx block snippet in step with the config, and answers whether a
+ * request is for a blocked path (InstantBanner uses this to ban on ingest).
  */
 export class BlockedPaths {
   #getConfig: () => ThreatConfig;
-  #bans: BanService;
   #enforcer: BanEnforcer;
-  #log: (msg: string, extra?: unknown) => void;
-  #cfg: ThreatConfig;
   #match: RegExp | null = null;
-  /** Clients waiting to be banned, with the path that triggered it. */
-  #pending = new Map<string, string>();
-  #timer: NodeJS.Timeout | null = null;
 
-  constructor(
-    getConfig: () => ThreatConfig,
-    bans: BanService,
-    enforcer: BanEnforcer,
-    log: (msg: string, extra?: unknown) => void = () => {},
-  ) {
+  constructor(getConfig: () => ThreatConfig, enforcer: BanEnforcer) {
     this.#getConfig = getConfig;
-    this.#bans = bans;
     this.#enforcer = enforcer;
-    this.#log = log;
-    this.#cfg = getConfig();
     this.#compile();
   }
 
   /**
    * Re-read the config (call after it is saved) and rewrite the nginx
-   * snippet. The config is cached here because handle() runs per log line.
+   * snippet. The compiled pattern is cached because matches() runs per line.
    */
   async apply(): Promise<void> {
-    this.#cfg = this.#getConfig();
     this.#compile();
-    const { block, patterns } = this.#cfg.blockedPaths;
+    const { block, patterns } = this.#getConfig().blockedPaths;
     await this.#enforcer.syncBlockedPaths(block ? blockedPathsRegex(patterns) : null);
   }
 
   #compile(): void {
-    const src = blockedPathsRegex(this.#cfg.blockedPaths.patterns);
+    const src = blockedPathsRegex(this.#getConfig().blockedPaths.patterns);
     this.#match = src ? new RegExp(src, "i") : null;
   }
 
@@ -116,49 +96,8 @@ export class BlockedPaths {
     return this.#match?.test(requestPath(uri)) ?? false;
   }
 
-  /** Inspect one ingested access-log line. */
-  handle(e: AccessEntry, now = Date.now()): void {
-    const cfg = this.#cfg;
-    if (!cfg.blockedPaths.autoBan || !this.#match) return;
-    // A restart re-reads recent logs; old hits are history, not live attacks.
-    if (e.ts < now - cfg.windowMinutes * 60_000) return;
-    if (classifyIp(e.client) !== "public") return;
-    if (cfg.exceptions.length && ipMatchesAny(e.client, cfg.exceptions)) return;
-    if (!this.matches(e.uri)) return;
-    if (this.#pending.has(e.client)) return;
-    this.#pending.set(e.client, requestPath(e.uri));
-    // Batch bans so a burst of scanners costs one nginx reload, not dozens.
-    this.#timer ??= setTimeout(() => void this.flush(), FLUSH_MS);
-  }
-
-  async flush(now = Date.now()): Promise<void> {
-    if (this.#timer) clearTimeout(this.#timer);
-    this.#timer = null;
-    const batch = [...this.#pending];
-    this.#pending.clear();
-    if (!batch.length) return;
-
-    const isBanned = this.#bans.checker();
-    let banned = 0;
-    for (const [ip, path] of batch) {
-      if (isBanned(ip)) continue;
-      const r = await this.#bans.ban(ip, {
-        reason: `blocked path: ${path.slice(0, 120)}`,
-        rule: "blockedPath",
-        auto: true,
-        now,
-        deferSync: true,
-      });
-      if (r.ok) banned++;
-    }
-    if (banned) {
-      await this.#bans.sync();
-      this.#log("banned clients for blocked paths", { banned });
-    }
-  }
-
-  stop(): void {
-    if (this.#timer) clearTimeout(this.#timer);
-    this.#timer = null;
+  /** The normalised path a match was made against, for ban reasons. */
+  pathOf(uri: string): string {
+    return requestPath(uri);
   }
 }

@@ -7,6 +7,19 @@ export interface Ban {
   rule: string | null;
   auto: boolean;
   createdTs: number;
+  /** When the ban lifts (epoch ms), or null if it is permanent. */
+  expiresTs: number | null;
+  /** Which auto-ban this is for the target (1 = first offence). */
+  strikes: number;
+}
+
+export interface AddBanOpts {
+  reason?: string;
+  rule?: string | null;
+  auto?: boolean;
+  now: number;
+  expiresTs?: number | null;
+  strikes?: number;
 }
 
 // net.isIPv6 also accepts zone ids such as "fe80::1%eth0"; nginx does not.
@@ -37,24 +50,45 @@ export function isValidBanTarget(value: string): boolean {
   return true;
 }
 
+const BAN_COLUMNS = `ip, reason, rule, auto, created_ts AS createdTs,
+                     expires_ts AS expiresTs, strikes`;
+
 export class BanStore {
   #db: DB;
   #insert;
   #delete;
+  #has;
+  #strikes;
+  #recordStrike;
 
   constructor(db: DB) {
     this.#db = db;
     this.#insert = db.prepare(`
-      INSERT INTO banned_ip (ip, reason, rule, auto, created_ts)
-      VALUES (@ip, @reason, @rule, @auto, @createdTs)
+      INSERT INTO banned_ip (ip, reason, rule, auto, created_ts, expires_ts, strikes)
+      VALUES (@ip, @reason, @rule, @auto, @createdTs, @expiresTs, @strikes)
       ON CONFLICT(ip) DO UPDATE SET
-        reason = excluded.reason, rule = excluded.rule
+        reason = excluded.reason, rule = excluded.rule, auto = excluded.auto,
+        -- Changing a ban that is still in force (e.g. making it permanent)
+        -- keeps its start, so its "turned away" count carries on.
+        created_ts = CASE
+          WHEN banned_ip.expires_ts IS NULL OR banned_ip.expires_ts > excluded.created_ts
+          THEN banned_ip.created_ts ELSE excluded.created_ts END,
+        expires_ts = excluded.expires_ts,
+        strikes = excluded.strikes
     `);
     this.#delete = db.prepare(`DELETE FROM banned_ip WHERE ip = ?`);
+    this.#has = db.prepare(
+      `SELECT 1 FROM banned_ip WHERE ip = ? AND (expires_ts IS NULL OR expires_ts > ?)`,
+    );
+    this.#strikes = db.prepare(`SELECT strikes, last_ts AS lastTs FROM ban_strike WHERE ip = ?`);
+    this.#recordStrike = db.prepare(`
+      INSERT INTO ban_strike (ip, strikes, last_ts) VALUES (@ip, @strikes, @now)
+      ON CONFLICT(ip) DO UPDATE SET strikes = excluded.strikes, last_ts = excluded.last_ts
+    `);
   }
 
-  /** Add a ban. Returns false if the target is not a valid IP/CIDR. */
-  add(ip: string, opts: { reason?: string; rule?: string | null; auto?: boolean; now: number }): boolean {
+  /** Add or replace a ban. Returns false if the target is not a valid IP/CIDR. */
+  add(ip: string, opts: AddBanOpts): boolean {
     if (!isValidBanTarget(ip)) return false;
     this.#insert.run({
       ip: ip.trim(),
@@ -62,6 +96,8 @@ export class BanStore {
       rule: opts.rule ?? null,
       auto: opts.auto ? 1 : 0,
       createdTs: opts.now,
+      expiresTs: opts.expiresTs ?? null,
+      strikes: opts.strikes ?? 1,
     });
     return true;
   }
@@ -70,27 +106,76 @@ export class BanStore {
     this.#delete.run(ip);
   }
 
-  has(ip: string): boolean {
-    return (
-      this.#db.prepare(`SELECT 1 FROM banned_ip WHERE ip = ?`).get(ip) !== undefined
-    );
+  /** True if this exact target has a ban in force at `now`. */
+  has(ip: string, now = Date.now()): boolean {
+    return this.#has.get(ip, now) !== undefined;
   }
 
-  list(): Ban[] {
+  /** Previous auto-ban count for a target, and when the last one was made. */
+  strikes(ip: string): { strikes: number; lastTs: number } | null {
+    return (this.#strikes.get(ip) as { strikes: number; lastTs: number } | undefined) ?? null;
+  }
+
+  recordStrike(ip: string, strikes: number, now: number): void {
+    this.#recordStrike.run({ ip, strikes, now });
+  }
+
+  clearStrikes(ip: string): void {
+    this.#db.prepare(`DELETE FROM ban_strike WHERE ip = ?`).run(ip);
+  }
+
+  /** Delete bans whose expiry has passed. Returns how many were lifted. */
+  removeExpired(now: number): number {
+    const r = this.#db
+      .prepare(`DELETE FROM banned_ip WHERE expires_ts IS NOT NULL AND expires_ts <= ?`)
+      .run(now);
+    return Number(r.changes);
+  }
+
+  list(now = Date.now()): Ban[] {
     const rows = this.#db
       .prepare(
-        `SELECT ip, reason, rule, auto, created_ts AS createdTs
-           FROM banned_ip ORDER BY created_ts DESC`,
+        `SELECT ${BAN_COLUMNS} FROM banned_ip
+          WHERE expires_ts IS NULL OR expires_ts > ?
+          ORDER BY created_ts DESC`,
       )
-      .all() as unknown as Array<Omit<Ban, "auto"> & { auto: number }>;
+      .all(now) as unknown as Array<Omit<Ban, "auto"> & { auto: number }>;
     return rows.map((r) => ({ ...r, auto: r.auto === 1 }));
   }
 
-  /** Just the IP/CIDR strings, for building the nginx snippet. */
-  ips(): string[] {
+  /**
+   * Requests logged from each banned actor since its ban, i.e. traffic nginx
+   * turned away. Matches on client_net, so it covers single IPv4 addresses
+   * and IPv6 /64 bans; other ranges are not counted.
+   */
+  hitsSinceBan(since24h: number): Map<string, { hits: number; hits24h: number; lastHitTs: number }> {
     const rows = this.#db
-      .prepare(`SELECT ip FROM banned_ip ORDER BY ip`)
-      .all() as unknown as Array<{ ip: string }>;
+      .prepare(
+        `SELECT b.ip AS ip, COUNT(*) AS hits,
+                SUM(CASE WHEN a.ts >= @since24h THEN 1 ELSE 0 END) AS hits24h,
+                MAX(a.ts) AS lastHitTs
+           FROM banned_ip b
+           JOIN access_log a ON a.client_net = b.ip AND a.ts >= b.created_ts
+          GROUP BY b.ip`,
+      )
+      .all({ since24h }) as unknown as Array<{
+      ip: string;
+      hits: number;
+      hits24h: number;
+      lastHitTs: number;
+    }>;
+    return new Map(rows.map((r) => [r.ip, r]));
+  }
+
+  /** Just the IP/CIDR strings of bans in force, for building the nginx snippet. */
+  ips(now = Date.now()): string[] {
+    const rows = this.#db
+      .prepare(
+        `SELECT ip FROM banned_ip
+          WHERE expires_ts IS NULL OR expires_ts > ?
+          ORDER BY ip`,
+      )
+      .all(now) as unknown as Array<{ ip: string }>;
     return rows.map((r) => r.ip);
   }
 }

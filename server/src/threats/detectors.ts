@@ -9,6 +9,11 @@ export interface Detector {
   defaults: RuleConfig;
   /** Which fields the UI should let the user edit. */
   editable: { threshold: boolean; patterns: boolean };
+  /**
+   * Log fields the rule's patterns apply to, for rules that can ban on a
+   * single ingested line. Absent for rules that need a window of traffic.
+   */
+  instantFields?: Array<"uri" | "userAgent" | "referer">;
   run(db: DB, from: number, to: number, cfg: RuleConfig): RawFinding[];
 }
 
@@ -215,8 +220,10 @@ export const DETECTORS: Detector[] = [
       severity: "critical",
       threshold: 1,
       patterns: [...BAD_PATHS_V1, ...BAD_PATHS_V2],
+      instantBan: true,
     },
     editable: { threshold: true, patterns: true },
+    instantFields: ["uri"],
     run: (db, from, to, cfg) => {
       const like = likeAny("uri", cfg.patterns ?? []);
       return byClient(db, from, to, like.sql, like.params, cfg.threshold ?? 1);
@@ -232,8 +239,12 @@ export const DETECTORS: Detector[] = [
       severity: "critical",
       threshold: 1,
       patterns: [...INJECTION_V1, ...INJECTION_V2],
+      // Off by default: a few patterns (cmd=, ../) can turn up in real query
+      // strings, so this rule keeps the engine's score gate unless opted in.
+      instantBan: false,
     },
     editable: { threshold: true, patterns: true },
+    instantFields: ["uri"],
     run: (db, from, to, cfg) => {
       const like = likeAny("uri", cfg.patterns ?? []);
       return byClient(db, from, to, like.sql, like.params, cfg.threshold ?? 1);
@@ -249,8 +260,10 @@ export const DETECTORS: Detector[] = [
       severity: "high",
       threshold: 1,
       patterns: [...BAD_AGENTS_V1, ...BAD_AGENTS_V2],
+      instantBan: false,
     },
     editable: { threshold: true, patterns: true },
+    instantFields: ["userAgent"],
     run: (db, from, to, cfg) => {
       const like = likeAny("user_agent", cfg.patterns ?? []);
       const sql = `(${like.sql} OR user_agent = '-' OR user_agent = '')`;
@@ -371,8 +384,10 @@ export const DETECTORS: Detector[] = [
         "%/bin/bash%",
         "%/etc/passwd%",
       ],
+      instantBan: true,
     },
     editable: { threshold: true, patterns: true },
+    instantFields: ["userAgent", "referer"],
     run: (db, from, to, cfg) => {
       const ua = likeAny("user_agent", cfg.patterns ?? []);
       const ref = likeAny("referer", cfg.patterns ?? [], "r");
@@ -494,7 +509,14 @@ export function defaultConfig(): import("./types.js").ThreatConfig {
     alertMinFindings: 1,
     // Enabled by default: the score gate, good-history guard, trusted ranges,
     // and private/Cloudflare checks make unattended banning safe to self-run.
-    autoBan: { enabled: true, minSeverity: "critical", minFindings: 2, minScore: 12 },
+    autoBan: {
+      enabled: true,
+      minSeverity: "critical",
+      minFindings: 2,
+      minScore: 12,
+      // 1 day, then 7, then 30, then permanent.
+      durationsHours: [24, 168, 720],
+    },
     // Off by default: blocking *.php would break any proxy host that serves PHP.
     blockedPaths: { block: false, autoBan: false, patterns: [...DEFAULT_BLOCKED_PATTERNS] },
     exceptions: [],
