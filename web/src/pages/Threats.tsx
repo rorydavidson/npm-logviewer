@@ -572,7 +572,7 @@ function SettingsPanel({
           files no site should serve, exploit paths for CVEs CISA lists as actively exploited
           (from Nuclei templates), and paths only already-banned clients ask for. Anything
           hitting you that your rules miss is suggested for <em>Known exploit paths</em>.
-          Nothing changes until you accept it. Fetches public lists from cisa.gov and GitHub;
+          Nothing changes until you accept it. Fetches public lists from GitHub;
           nothing about your instance is sent.
         </p>
         <div className="mt-2 flex flex-wrap gap-4">

@@ -248,6 +248,8 @@ describe("SuggestionService", () => {
   it("only fetches templates for CVEs in both lists, and caches them", async () => {
     const f = webFetcher();
     await service(f).run(now);
+    // Everything comes from GitHub; cisa.gov blocks many hosting providers.
+    expect(f.urls.every((u) => u.startsWith("https://raw.githubusercontent.com/"))).toBe(true);
     expect(f.urls.filter((u) => u.endsWith(".yaml"))).toEqual([
       "https://raw.githubusercontent.com/projectdiscovery/nuclei-templates/main/http/cves/2024/CVE-2024-0001.yaml",
     ]);

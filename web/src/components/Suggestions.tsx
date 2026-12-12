@@ -144,7 +144,6 @@ export function SuggestionsPanel({
             {last ? (
               <span className={last.ok ? "text-gray-300" : "text-amber-300"} title={time(last.ts)}>
                 {relTime(last.ts)}
-                {last.error ? ` (${last.error}; used the last good copy)` : ""}
               </span>
             ) : (
               <span className="text-gray-300">not yet; the first check runs within the hour</span>
@@ -163,6 +162,16 @@ export function SuggestionsPanel({
               </span>
             ))}
           </span>
+          {(last?.sources ?? [])
+            .filter((st) => st.error)
+            .map((st) => (
+              <span key={`${st.id}-error`} className="text-amber-300">
+                {sourceLabel(data, st.id)}: {st.error};{" "}
+                {st.fetchedTs
+                  ? `using the copy from ${relTime(st.fetchedTs)}`
+                  : "nothing loaded from it yet, so it adds no suggestions"}
+              </span>
+            ))}
           {data.sources
             .filter((s) => s.state?.note)
             .map((s) => (
