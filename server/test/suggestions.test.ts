@@ -3,6 +3,7 @@ import { Store } from "../src/store/store.js";
 import { Settings } from "../src/store/settings.js";
 import { defaultConfig } from "../src/threats/detectors.js";
 import { parseCrsRestrictedFiles, type Fetcher } from "../src/suggestions/sources.js";
+import { extractTemplatePaths, isSpecificPath, normalisePath, TEMPLATES_PER_RUN } from "../src/suggestions/kev.js";
 import { SuggestionService } from "../src/suggestions/service.js";
 import type { Mailer } from "../src/threats/mailer.js";
 import type { ThreatConfig } from "../src/threats/types.js";
@@ -23,12 +24,49 @@ describe("parseCrsRestrictedFiles", () => {
   });
 });
 
-function okFetcher(body: string, etag = '"v1"'): Fetcher & { calls: number } {
-  const f = (async () => {
-    f.calls++;
-    return { status: 200, headers: { get: () => etag }, text: async () => body };
-  }) as unknown as Fetcher & { calls: number };
-  f.calls = 0;
+const KEV = JSON.stringify({
+  vulnerabilities: [
+    { cveID: "CVE-2024-0001", vulnerabilityName: "Acme Widget Command Injection", dateAdded: "2024-02-01" },
+    { cveID: "CVE-2024-0002", vulnerabilityName: "Other Product Bug", dateAdded: "2024-03-01" },
+    { cveID: "not-a-cve", vulnerabilityName: "junk" },
+  ],
+});
+const NUCLEI_INDEX = [
+  '{"ID":"CVE-2024-0001","Info":{},"file_path":"http/cves/2024/CVE-2024-0001.yaml"}',
+  '{"ID":"CVE-2024-0003","Info":{},"file_path":"http/cves/2024/CVE-2024-0003.yaml"}',
+  "not json",
+].join("\n");
+const TEMPLATE = `id: CVE-2024-0001
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/acme/widget.cgi?cmd={{cmd}}"
+      - "{{BaseURL}}/"
+  - raw:
+      - |
+        POST /api/v1/users HTTP/1.1
+        Host: {{Hostname}}
+`;
+
+type Body = string | Error;
+
+/** Answers each known URL; `over` replaces a body (or makes it fail) by URL substring. */
+function webFetcher(over: Record<string, Body> = {}): Fetcher & { urls: string[] } {
+  const base: Record<string, Body> = {
+    "restricted-files.data": CRS,
+    "known_exploited_vulnerabilities.json": KEV,
+    "nuclei-templates/main/cves.json": NUCLEI_INDEX,
+    "CVE-2024-0001.yaml": TEMPLATE,
+  };
+  const f = (async (url: string) => {
+    f.urls.push(url);
+    const key = Object.keys(over).find((k) => url.includes(k)) ?? Object.keys(base).find((k) => url.includes(k));
+    const body = key ? (over[key] ?? base[key]) : undefined;
+    if (body instanceof Error) throw body;
+    if (body === undefined) return { status: 404, headers: { get: () => null }, text: async () => "" };
+    return { status: 200, headers: { get: () => '"v1"' }, text: async () => body };
+  }) as unknown as Fetcher & { urls: string[] };
+  f.urls = [];
   return f;
 }
 
@@ -64,7 +102,7 @@ describe("SuggestionService", () => {
   const ban = (ip: string) =>
     store.db.prepare(`INSERT INTO ban_strike (ip, strikes, last_ts) VALUES (?, 1, ?)`).run(ip, now);
 
-  function service(fetcher: Fetcher = okFetcher(CRS)) {
+  function service(fetcher: Fetcher = webFetcher()) {
     return new SuggestionService({
       db: store.db,
       settings,
@@ -184,8 +222,97 @@ describe("SuggestionService", () => {
   });
 
   it("rejects a list that suddenly parses to nothing", async () => {
-    const svc = service(okFetcher("<html>error page</html>"));
+    const svc = service(webFetcher({ "restricted-files.data": "<html>error page</html>" }));
     const run = await svc.run(now);
     expect(run.sources[0]?.error).toContain("format may have changed");
+  });
+
+  it("suggests a KEV exploit path that is hitting you, with its CVE", async () => {
+    log("/acme/widget.cgi?cmd=id", "198.51.100.7");
+    log("/api/v1/users", "198.51.100.7"); // generic, never suggested
+    const svc = service();
+    const run = await svc.run(now);
+    expect(run.ok).toBe(true);
+    const list = svc.list();
+    expect(list.map((s) => s.pattern)).toEqual(["%/acme/widget.cgi%"]);
+    expect(list[0]?.source).toBe("kev-nuclei");
+    expect(list[0]?.reason).toContain("CVE-2024-0001");
+    expect(list[0]?.evidence.refs?.[0]).toMatchObject({
+      id: "CVE-2024-0001",
+      name: "Acme Widget Command Injection",
+      url: "https://nvd.nist.gov/vuln/detail/CVE-2024-0001",
+    });
+    expect(mailer.sent[0]?.text).toContain("CVE-2024-0001: Acme Widget Command Injection");
+  });
+
+  it("only fetches templates for CVEs in both lists, and caches them", async () => {
+    const f = webFetcher();
+    await service(f).run(now);
+    expect(f.urls.filter((u) => u.endsWith(".yaml"))).toEqual([
+      "https://raw.githubusercontent.com/projectdiscovery/nuclei-templates/main/http/cves/2024/CVE-2024-0001.yaml",
+    ]);
+    const again = webFetcher();
+    await service(again).run(now + 1);
+    expect(again.urls.filter((u) => u.endsWith(".yaml"))).toHaveLength(0);
+  });
+
+  it("keeps cached exploit paths when CISA is unreachable", async () => {
+    log("/acme/widget.cgi", "198.51.100.7");
+    await service().run(now - 86_400_000);
+    store.db.exec(`DELETE FROM rule_suggestion`);
+    const svc = service(webFetcher({ "known_exploited_vulnerabilities.json": new Error("timeout") }));
+    const run = await svc.run(now);
+    expect(run.sources.find((s) => s.id === "kev-nuclei")?.error).toContain("CISA KEV: timeout");
+    expect(svc.list().map((s) => s.pattern)).toEqual(["%/acme/widget.cgi%"]);
+  });
+
+  it("treats 401 and 405 as the path existing here", async () => {
+    log("/acme/widget.cgi", "198.51.100.7");
+    log("/acme/widget.cgi", "203.0.113.9", 401, 86_400_000);
+    log("/.dockerenv", "198.51.100.7");
+    log("/.dockerenv", "203.0.113.9", 405, 86_400_000);
+    const svc = service();
+    await svc.run(now);
+    expect(svc.list()).toHaveLength(0);
+  });
+
+  it("fills a large template backlog over several runs", async () => {
+    const n = TEMPLATES_PER_RUN + 10;
+    const ids = Array.from({ length: n }, (_, i) => `CVE-2025-${String(10000 + i)}`);
+    const kev = JSON.stringify({ vulnerabilities: ids.map((cveID) => ({ cveID, vulnerabilityName: cveID, dateAdded: "2025-01-01" })) });
+    const index = ids.map((id) => JSON.stringify({ ID: id, file_path: `http/cves/2025/${id}.yaml` })).join("\n");
+    const over = { "known_exploited_vulnerabilities.json": kev, "nuclei-templates/main/cves.json": index, ".yaml": TEMPLATE };
+    const first = await service(webFetcher(over)).run(now);
+    expect(first.sources.find((s) => s.id === "kev-nuclei")?.note).toContain(`${TEMPLATES_PER_RUN} of ${n}`);
+    const second = await service(webFetcher(over)).run(now + 1);
+    expect(second.sources.find((s) => s.id === "kev-nuclei")?.note).toBeNull();
+  });
+});
+
+describe("Nuclei template paths", () => {
+  it("normalises request targets and drops incomplete segments", () => {
+    expect(normalisePath("/Zabbix/index_sso.php?x=1")).toBe("/zabbix/index_sso.php");
+    expect(normalisePath("/photo/{{id}}.php")).toBeNull();
+    expect(normalisePath("/wls-wsat/CoordinatorPortType/")).toBe("/wls-wsat/coordinatorporttype");
+    expect(normalisePath("/jmx-console/.;/HtmlAdaptor")).toBeNull();
+    expect(normalisePath("/a/../../etc/passwd")).toBeNull();
+    expect(normalisePath("/./restapi/connection")).toBeNull();
+  });
+
+  it("rejects paths that ordinary apps also use", () => {
+    for (const p of ["/", "/api/content", "/autodiscover", "/v1/api", "/rest/v0/users", "/index.php", "/wp-content/plugins", "/admin/login"]) {
+      expect(isSpecificPath(p), p).toBe(false);
+    }
+    for (const p of ["/xml.cgi", "/geoserver/wfs", "/api/timelion/run", "/+cscot+/translation-table"]) {
+      expect(isSpecificPath(p), p).toBe(true);
+    }
+  });
+
+  it("reads both BaseURL paths and raw requests", () => {
+    expect(extractTemplatePaths(TEMPLATE)).toEqual(["/acme/widget.cgi"]);
+    expect(extractTemplatePaths("      GET /forms/taint.jsp HTTP/1.1\n      - '{{RootURL}}/geoserver/wfs?a=b'")).toEqual([
+      "/geoserver/wfs",
+      "/forms/taint.jsp",
+    ]);
   });
 });

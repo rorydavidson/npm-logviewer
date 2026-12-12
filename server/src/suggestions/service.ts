@@ -4,12 +4,24 @@ import type { Mailer } from "../threats/mailer.js";
 import type { ThreatConfig } from "../threats/types.js";
 import { blockedPathsRegex, requestPath } from "../threats/blockedPaths.js";
 import { likeAnyMatcher } from "../threats/likeMatch.js";
-import { SOURCE_BY_ID, SOURCES, loadSources, type Fetcher, type SourceState } from "./sources.js";
+import {
+  SOURCE_BY_ID,
+  SOURCES,
+  loadSources,
+  type Fetcher,
+  type Ref,
+  type SourceEntry,
+  type SourceState,
+} from "./sources.js";
 
 const DAY = 86_400_000;
 /** Traffic examined for evidence. */
 const EVIDENCE_DAYS = 7;
-/** Any success for a path in this long rules it out: something serves it. */
+/**
+ * Any sign in this long that a path exists here rules it out: a success, a
+ * redirect, or 401/405 (an endpoint that wants a login or another method).
+ * 403 is not counted because that is what nginx returns to banned clients.
+ */
 const SAFETY_DAYS = 14;
 const RUN_EVERY_MS = DAY;
 const CHECK_EVERY_MS = 60 * 60_000;
@@ -56,6 +68,8 @@ export interface Evidence {
   flaggedShare?: number;
   samples: string[];
   lastTs: number;
+  /** What the source says this is, e.g. the CVEs that use this path. */
+  refs?: Ref[];
 }
 
 export interface Suggestion {
@@ -159,8 +173,8 @@ export class SuggestionService {
     const { settings, log } = this.#d;
     let status: RunStatus;
     try {
-      const { fragments, states } = await loadSources(settings, now, this.#d.fetcher);
-      const candidates = this.#investigate(fragments, now);
+      const { entries, states } = await loadSources(settings, now, this.#d.fetcher);
+      const candidates = this.#investigate(entries, now);
       const added = this.#store(candidates, now);
       this.#expireStale(now);
       status = {
@@ -188,7 +202,7 @@ export class SuggestionService {
 
   // --- investigation -------------------------------------------------------
 
-  #investigate(fragments: Map<string, string[]>, now: number): Candidate[] {
+  #investigate(lists: Map<string, SourceEntry[]>, now: number): Candidate[] {
     const cfg = this.#d.getConfig();
     const known = new Set((cfg.rules.badPaths?.patterns ?? []).map((p) => p.toLowerCase()));
     const decided = this.#decidedPatterns();
@@ -206,22 +220,22 @@ export class SuggestionService {
     const claimed = new Set<string>();
 
     // 1. Trusted lists: a listed fragment that is hitting you uncaught.
-    for (const [sourceId, list] of fragments) {
+    const openPaths = [...open.keys()];
+    for (const [sourceId, list] of lists) {
       const src = SOURCE_BY_ID.get(sourceId);
       if (!src) continue;
-      for (const frag of list) {
+      for (const entry of list) {
+        const frag = entry.fragment;
         const pattern = `%${frag}%`;
         if (known.has(pattern) || decided.has(pattern)) continue;
-        const paths = [...open.keys()].filter((p) => p.includes(frag));
-        if (!paths.length) continue;
+        const paths = openPaths.filter((p) => p.includes(frag));
+        // Nothing new: either unused here or already covered by an earlier suggestion.
+        if (!paths.some((p) => !claimed.has(p))) continue;
         // Something on this instance legitimately serves it: never suggest.
         if (servedList.some((p) => p.includes(frag))) continue;
-        out.push({
-          pattern,
-          source: sourceId,
-          reason: `Listed by ${src.name} as a file no site should serve, and requested here`,
-          evidence: this.#evidence(paths, open),
-        });
+        const evidence = this.#evidence(paths, open);
+        if (entry.refs?.length) evidence.refs = entry.refs.slice(0, 5);
+        out.push({ pattern, source: sourceId, reason: src.describe(entry), evidence });
         for (const p of paths) claimed.add(p);
       }
     }
@@ -327,7 +341,7 @@ export class SuggestionService {
     const rows = this.#d.db
       .prepare(
         `SELECT DISTINCT lower(CASE WHEN instr(uri, '?') > 0 THEN substr(uri, 1, instr(uri, '?') - 1) ELSE uri END) AS path
-           FROM access_log WHERE ts >= ? AND status < 400`,
+           FROM access_log WHERE ts >= ? AND (status < 400 OR status IN (401, 405))`,
       )
       .all(from) as unknown as Array<{ path: string }>;
     return new Set(rows.map((r) => r.path));
@@ -487,6 +501,7 @@ function renderText(list: Suggestion[], siteUrl: string): string {
     lines.push(`• ${s.pattern}   (${sourceLabel(s.source)})`);
     lines.push(`    ${plural(s.evidence.hits, "request")} from ${plural(s.evidence.actors, "client")} in the last ${EVIDENCE_DAYS} days`);
     lines.push(`    e.g. ${s.evidence.samples.slice(0, 3).join(", ")}`);
+    for (const r of s.evidence.refs ?? []) lines.push(`    ${r.id}: ${r.name}  ${r.url}`);
     lines.push(`    ${s.reason}`);
     lines.push("");
   }
@@ -500,6 +515,14 @@ function esc(s: string): string {
   return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
+function refsHtml(refs: Ref[] | undefined): string {
+  if (!refs?.length) return "";
+  const links = refs
+    .map((r) => `<a href="${esc(r.url)}" style="color:#2563eb;" title="${esc(r.name)}">${esc(r.id)}</a>`)
+    .join(", ");
+  return `<div style="margin-top:4px;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif;">${links}</div>`;
+}
+
 function renderHtml(list: Suggestion[], siteUrl: string): string {
   const rows = list
     .map(
@@ -507,7 +530,7 @@ function renderHtml(list: Suggestion[], siteUrl: string): string {
         <td style="padding:8px 10px;border-bottom:1px solid #e5e7eb;font-family:monospace;font-size:13px;">${esc(s.pattern)}</td>
         <td style="padding:8px 10px;border-bottom:1px solid #e5e7eb;font-size:12px;color:#374151;">${esc(sourceLabel(s.source))}</td>
         <td style="padding:8px 10px;border-bottom:1px solid #e5e7eb;font-size:12px;color:#374151;white-space:nowrap;">${plural(s.evidence.hits, "request")} · ${plural(s.evidence.actors, "client")}</td>
-        <td style="padding:8px 10px;border-bottom:1px solid #e5e7eb;font-family:monospace;font-size:11px;color:#6b7280;word-break:break-all;">${esc(s.evidence.samples.slice(0, 3).join(", "))}</td>
+        <td style="padding:8px 10px;border-bottom:1px solid #e5e7eb;font-family:monospace;font-size:11px;color:#6b7280;word-break:break-all;">${esc(s.evidence.samples.slice(0, 3).join(", "))}${refsHtml(s.evidence.refs)}</td>
       </tr>`,
     )
     .join("");
