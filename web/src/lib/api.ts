@@ -1,6 +1,7 @@
 import type {
   AccessRow,
   BansResponse,
+  ReloadStatus,
   CountryStat,
   ErrorRow,
   Filters,
@@ -99,17 +100,17 @@ export const api = {
     }),
 
   bans: () => req<BansResponse>("/api/bans"),
-  banIp: (ip: string, reason?: string) =>
-    req<{ ok: boolean }>("/api/bans", {
+  banIp: (ip: string, reason?: string, durationHours?: number | null) =>
+    req<{ ok: boolean; expiresTs: number | null }>("/api/bans", {
       method: "POST",
-      body: JSON.stringify({ ip, reason }),
+      body: JSON.stringify({ ip, reason, durationHours: durationHours ?? null }),
     }),
   unbanIp: (ip: string) =>
     req<{ ok: boolean }>(`/api/bans/${encodeURIComponent(ip)}`, {
       method: "DELETE",
     }),
   syncBans: () =>
-    req<{ ok: boolean; canWrite: boolean; canReload: boolean }>("/api/bans/sync", {
+    req<{ ok: boolean; canWrite: boolean; canReload: boolean; reload: ReloadStatus }>("/api/bans/sync", {
       method: "POST",
     }),
 };

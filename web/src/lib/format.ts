@@ -22,6 +22,27 @@ export function time(ts: number): string {
   return new Date(ts).toLocaleString();
 }
 
+/** "in 3h", "5m ago" etc. Coarse on purpose: for scanning a list, not auditing. */
+export function relTime(ts: number, now = Date.now()): string {
+  const diff = ts - now;
+  const abs = Math.abs(diff);
+  const unit =
+    abs < 60_000
+      ? "now"
+      : abs < 3_600_000
+        ? `${Math.round(abs / 60_000)}m`
+        : abs < 86_400_000
+          ? `${Math.round(abs / 3_600_000)}h`
+          : `${Math.round(abs / 86_400_000)}d`;
+  if (unit === "now") return "just now";
+  return diff > 0 ? `in ${unit}` : `${unit} ago`;
+}
+
+/** Hours as a compact duration: 24 → "1d", 168 → "7d", 6 → "6h". */
+export function hoursLabel(h: number): string {
+  return h % 24 === 0 ? `${h / 24}d` : `${h}h`;
+}
+
 export function shortTime(ts: number, bucketMs: number): string {
   const d = new Date(ts);
   // Use date granularity for buckets a day or larger.
