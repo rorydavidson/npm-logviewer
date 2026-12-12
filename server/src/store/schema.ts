@@ -98,12 +98,23 @@ CREATE TABLE IF NOT EXISTS threat_finding (
 CREATE INDEX IF NOT EXISTS idx_threat_last ON threat_finding (last_ts);
 CREATE INDEX IF NOT EXISTS idx_threat_sev  ON threat_finding (severity);
 
--- Banned client IPs/CIDRs, written out as an nginx deny snippet.
+-- Banned client IPs/CIDRs, written out as an nginx deny snippet. A ban with
+-- an expires_ts is lifted once that time passes; NULL means permanent.
 CREATE TABLE IF NOT EXISTS banned_ip (
   ip         TEXT PRIMARY KEY,
   reason     TEXT NOT NULL DEFAULT '',
   rule       TEXT,
   auto       INTEGER NOT NULL DEFAULT 0,
-  created_ts INTEGER NOT NULL
+  created_ts INTEGER NOT NULL,
+  expires_ts INTEGER,
+  strikes    INTEGER NOT NULL DEFAULT 1
+);
+
+-- How many times each target has been auto-banned, kept after a ban expires
+-- so a repeat offender gets a longer ban next time.
+CREATE TABLE IF NOT EXISTS ban_strike (
+  ip      TEXT PRIMARY KEY,
+  strikes INTEGER NOT NULL,
+  last_ts INTEGER NOT NULL
 );
 `;

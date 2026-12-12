@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../lib/api";
 import { BannedBadge, ErrorBox, Panel, SeverityBadge, Spinner } from "../components/ui";
-import { flag, num, time } from "../lib/format";
+import { flag, hoursLabel, num, time } from "../lib/format";
 import { subnet64 } from "../lib/net";
 import type {
   DetectorMeta,
@@ -428,9 +428,11 @@ function SettingsPanel({
           An IP is banned (nginx deny rule) only when it trips enough distinct
           findings <em>and</em> their combined severity score clears the bar
           (low&nbsp;1 · medium&nbsp;3 · high&nbsp;6 · critical&nbsp;10), so two weak
-          signals never ban anyone. IPv6 attackers are banned as their whole /64.
-          Trusted/private IPs, and clients with an established history of
-          successful traffic (e.g. your own devices), are never auto-banned.
+          signals never ban anyone. Rules marked <em>instant ban</em> below skip
+          that bar and ban as soon as a matching request is logged. IPv6
+          attackers are banned as their whole /64. Trusted/private IPs, and
+          clients with an established history of successful traffic (e.g. your
+          own devices), are never auto-banned.
         </p>
         <div className="mt-2 flex flex-wrap gap-4">
           <label className="text-xs text-gray-400">
@@ -483,6 +485,12 @@ function SettingsPanel({
               className="mt-1 block w-24 rounded border border-gray-700 bg-gray-950 px-2 py-1 text-xs text-white"
             />
           </label>
+          <DurationsField
+            value={config.autoBan.durationsHours}
+            onChange={(durationsHours) =>
+              onChange({ ...config, autoBan: { ...config.autoBan, durationsHours } })
+            }
+          />
         </div>
       </div>
 
@@ -553,10 +561,9 @@ function SettingsPanel({
           onChange={(e) =>
             onChange({
               ...config,
-              exceptions: e.target.value
-                .split("\n")
-                .map((s) => s.trim())
-                .filter(Boolean),
+              // Keep blank lines while typing so Enter works; the server
+              // trims and drops them on save.
+              exceptions: e.target.value.split("\n"),
             })
           }
           rows={3}
@@ -607,12 +614,29 @@ function SettingsPanel({
                 )}
               </div>
               <p className="mt-1 text-xs text-gray-500">{d.description}</p>
+              {d.editable.instantBan && (
+                <label
+                  className="mt-2 flex items-center gap-2 text-xs text-gray-300"
+                  title="Ban as soon as a matching request is logged (once the threshold is reached in the window), without waiting for the combined score. Needs auto-ban on."
+                >
+                  <input
+                    type="checkbox"
+                    checked={rule.instantBan ?? false}
+                    disabled={!rule.enabled}
+                    onChange={(e) => setRule(d.id, { instantBan: e.target.checked })}
+                  />
+                  Instant ban on match
+                  {rule.instantBan && !config.autoBan.enabled && (
+                    <span className="text-amber-400">(auto-ban is off, so this does nothing)</span>
+                  )}
+                </label>
+              )}
               {d.editable.patterns && (
                 <textarea
                   value={(rule.patterns ?? []).join("\n")}
                   onChange={(e) =>
                     setRule(d.id, {
-                      patterns: e.target.value.split("\n").map((s) => s.trim()).filter(Boolean),
+                      patterns: e.target.value.split("\n"),
                     })
                   }
                   rows={4}
@@ -627,4 +651,49 @@ function SettingsPanel({
       </div>
     </Panel>
   );
+}
+
+/**
+ * Ban length per offence, typed as hours separated by commas. Held as text
+ * while editing so a trailing comma does not vanish mid-keystroke.
+ */
+function DurationsField({
+  value,
+  onChange,
+}: {
+  value: number[];
+  onChange: (v: number[]) => void;
+}) {
+  const [text, setText] = useState(value.join(", "));
+  useEffect(() => {
+    // Follow outside changes (load, save) without clobbering an in-progress edit.
+    setText((t) => (parseHours(t).join(",") === value.join(",") ? t : value.join(", ")));
+  }, [value]);
+  const parsed = parseHours(text);
+  const preview = parsed.length
+    ? [...parsed.map(hoursLabel), "permanent"].join(" → ")
+    : "every auto-ban is permanent";
+  return (
+    <label className="text-xs text-gray-400">
+      Ban length by offence (hours)
+      <input
+        value={text}
+        onChange={(e) => {
+          setText(e.target.value);
+          onChange(parseHours(e.target.value));
+        }}
+        placeholder="24, 168, 720"
+        title="First auto-ban lasts the first value, a repeat offence the next, and so on. Past the end of the list the ban is permanent. Strikes are forgotten after 90 quiet days."
+        className="mt-1 block w-40 rounded border border-gray-700 bg-gray-950 px-2 py-1 text-xs text-white"
+      />
+      <span className="mt-1 block text-gray-500">{preview}</span>
+    </label>
+  );
+}
+
+function parseHours(text: string): number[] {
+  return text
+    .split(/[\s,]+/)
+    .map((t) => Math.trunc(Number(t)))
+    .filter((n) => Number.isFinite(n) && n >= 1);
 }

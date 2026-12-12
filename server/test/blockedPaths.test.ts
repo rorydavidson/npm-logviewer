@@ -14,6 +14,7 @@ import {
   requestPath,
 } from "../src/threats/blockedPaths.js";
 import { defaultConfig } from "../src/threats/detectors.js";
+import { InstantBanner } from "../src/threats/instantBan.js";
 import { invalidBlockedPatterns, sanitizeThreatConfig } from "../src/threats/validate.js";
 import type { ThreatConfig } from "../src/threats/types.js";
 import type { AccessEntry } from "../src/types.js";
@@ -124,6 +125,7 @@ describe("BlockedPaths", () => {
   let cfg: ThreatConfig;
   let bans: BanService;
   let blocked: BlockedPaths;
+  let instant: InstantBanner;
 
   beforeEach(() => {
     store = new Store(":memory:");
@@ -131,6 +133,8 @@ describe("BlockedPaths", () => {
     cfg = defaultConfig();
     cfg.blockedPaths = { block: true, autoBan: true, patterns: ["*.php", "/wp-admin/*"] };
     cfg.exceptions = ["203.0.113.0/24"];
+    // Isolate the blocked-path trigger from the instant-ban rules.
+    cfg.autoBan.enabled = false;
     const enforcer = new BanEnforcer({
       customDir: dir,
       dockerSocket: "/nonexistent.sock",
@@ -140,10 +144,11 @@ describe("BlockedPaths", () => {
     bans = new BanService(new BanStore(store.db), enforcer, (t) =>
       cfg.exceptions.some((e) => rangesOverlap(t, e)),
     );
-    blocked = new BlockedPaths(() => cfg, bans, enforcer);
+    blocked = new BlockedPaths(() => cfg, enforcer);
+    instant = new InstantBanner(store.db, () => cfg, bans, blocked);
   });
   afterEach(() => {
-    blocked.stop();
+    instant.stop();
     store.close();
     fs.rmSync(dir, { recursive: true, force: true });
   });
@@ -165,8 +170,8 @@ describe("BlockedPaths", () => {
   });
 
   it("bans a client that requests a blocked path", async () => {
-    blocked.handle(entry({}), NOW);
-    await blocked.flush(NOW);
+    instant.handle(entry({}), NOW);
+    await instant.flush(NOW);
     const list = bans.list();
     expect(list.map((b) => b.ip)).toEqual(["198.51.100.40"]);
     expect(list[0]?.reason).toBe("blocked path: /xmlrpc.php");
@@ -175,19 +180,19 @@ describe("BlockedPaths", () => {
   });
 
   it("ignores old lines, private, excepted and non-matching clients", async () => {
-    blocked.handle(entry({ ts: NOW - 60 * 60_000 }), NOW); // re-read history
-    blocked.handle(entry({ client: "192.168.1.5" }), NOW);
-    blocked.handle(entry({ client: "203.0.113.9" }), NOW);
-    blocked.handle(entry({ client: "198.51.100.41", uri: "/index.html" }), NOW);
-    await blocked.flush(NOW);
+    instant.handle(entry({ ts: NOW - 60 * 60_000 }), NOW); // re-read history
+    instant.handle(entry({ client: "192.168.1.5" }), NOW);
+    instant.handle(entry({ client: "203.0.113.9" }), NOW);
+    instant.handle(entry({ client: "198.51.100.41", uri: "/index.html" }), NOW);
+    await instant.flush(NOW);
     expect(bans.list()).toHaveLength(0);
   });
 
   it("does nothing when instant ban is off", async () => {
     cfg.blockedPaths.autoBan = false;
-    await blocked.apply();
-    blocked.handle(entry({}), NOW);
-    await blocked.flush(NOW);
+    instant.refresh();
+    instant.handle(entry({}), NOW);
+    await instant.flush(NOW);
     expect(bans.list()).toHaveLength(0);
   });
 });

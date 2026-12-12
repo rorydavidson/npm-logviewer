@@ -29,6 +29,11 @@ export interface RuleConfig {
   threshold?: number;
   /** SQL LIKE patterns (where applicable), one entry per pattern. */
   patterns?: string[];
+  /**
+   * Ban as soon as a matching log line is ingested, rather than waiting for
+   * the engine's next pass and its score gate. Pattern rules only.
+   */
+  instantBan?: boolean;
 }
 
 /** Whole threat-detection configuration, persisted in app_settings. */
@@ -51,6 +56,12 @@ export interface ThreatConfig {
      * rules) before a ban fires. Stops two weak signals from banning anyone.
      */
     minScore: number;
+    /**
+     * Auto-ban length in hours for each successive offence by the same
+     * target. Past the end of the list, bans are permanent; an empty list
+     * makes every auto-ban permanent.
+     */
+    durationsHours: number[];
   };
   /** Files, extensions or paths that are never served on this instance. */
   blockedPaths: {

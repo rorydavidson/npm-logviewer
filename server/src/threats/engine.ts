@@ -1,7 +1,12 @@
 import type { DB } from "../store/db.js";
 import type { Settings } from "../store/settings.js";
 import type { Mailer } from "./mailer.js";
-import { BASELINE_DEFAULT_PATTERNS, DETECTORS, defaultConfig } from "./detectors.js";
+import {
+  BASELINE_DEFAULT_PATTERNS,
+  DETECTOR_BY_ID,
+  DETECTORS,
+  defaultConfig,
+} from "./detectors.js";
 import { classifyIp, ipMatchesAny, ipv6Subnet } from "../ingest/networks.js";
 import { geoForSubject, targetsForSubject, type TargetHost } from "./enrich.js";
 import type { BanService } from "../bans/service.js";
@@ -9,6 +14,7 @@ import {
   SEVERITY_RANK,
   SEVERITY_WEIGHT,
   type Finding,
+  type RuleConfig,
   type Severity,
   type ThreatConfig,
 } from "./types.js";
@@ -25,6 +31,50 @@ const OFFERED_PATTERNS_KEY = "threat_offered_patterns";
  */
 const GOOD_HISTORY_LOOKBACK_MS = 24 * 60 * 60_000;
 const GOOD_HISTORY_MIN_REQUESTS = 25;
+
+/**
+ * True if this actor (an IPv4 address or a whole IPv6 /64) had a meaningful
+ * volume of mostly-successful requests in the day *before* the current
+ * detection window. The window itself is excluded so an in-progress flood
+ * of 200s cannot vouch for itself — only prior behaviour counts.
+ */
+export function hasGoodHistory(
+  db: DB,
+  target: string,
+  windowMinutes: number,
+  now: number,
+): boolean {
+  const from = now - GOOD_HISTORY_LOOKBACK_MS;
+  const to = now - windowMinutes * 60_000;
+  if (to <= from) return false;
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS total,
+              SUM(CASE WHEN status < 400 THEN 1 ELSE 0 END) AS good
+         FROM access_log
+        WHERE client_net = ? AND ts >= ? AND ts < ?`,
+    )
+    .get(target, from, to) as unknown as { total: number; good: number | null };
+  const good = row?.good ?? 0;
+  const total = row?.total ?? 0;
+  return good >= GOOD_HISTORY_MIN_REQUESTS && good * 2 >= total;
+}
+
+/**
+ * Saved rules replace their defaults wholesale, so a rule saved before a
+ * setting existed lacks it. Fill such gaps from the detector's defaults.
+ */
+function withRuleDefaults(rules: Record<string, RuleConfig>): Record<string, RuleConfig> {
+  const out: Record<string, RuleConfig> = {};
+  for (const [id, rule] of Object.entries(rules)) {
+    const def = DETECTOR_BY_ID.get(id)?.defaults;
+    out[id] =
+      def && rule.instantBan === undefined && def.instantBan !== undefined
+        ? { ...rule, instantBan: def.instantBan }
+        : rule;
+  }
+  return out;
+}
 
 /** Per-candidate aggregation used for the auto-ban decision. */
 interface SubjectAgg {
@@ -125,7 +175,7 @@ export class ThreatEngine {
       ...saved,
       autoBan: { ...base.autoBan, ...saved.autoBan },
       blockedPaths: { ...base.blockedPaths, ...saved.blockedPaths },
-      rules: { ...base.rules, ...saved.rules },
+      rules: withRuleDefaults({ ...base.rules, ...saved.rules }),
     };
   }
 
@@ -263,7 +313,7 @@ export class ThreatEngine {
       if (score < minScore) continue;
       const members = [...agg.members];
       if (members.every((m) => isBanned(m))) continue;
-      if (this.#hasGoodHistory(target, cfg, now)) {
+      if (hasGoodHistory(this.#db, target, cfg.windowMinutes, now)) {
         this.#onLog("auto-ban skipped", {
           ip: target,
           reason: "established history of successful traffic (likely your own client)",
@@ -284,29 +334,6 @@ export class ThreatEngine {
     }
     // One file write + at most one nginx reload per cycle, however many bans.
     if (bannedAny) await bans.sync();
-  }
-
-  /**
-   * True if this actor (an IPv4 address or a whole IPv6 /64) had a meaningful
-   * volume of mostly-successful requests in the day *before* the current
-   * detection window. The window itself is excluded so an in-progress flood
-   * of 200s cannot vouch for itself — only prior behaviour counts.
-   */
-  #hasGoodHistory(target: string, cfg: ThreatConfig, now: number): boolean {
-    const from = now - GOOD_HISTORY_LOOKBACK_MS;
-    const to = now - cfg.windowMinutes * 60_000;
-    if (to <= from) return false;
-    const row = this.#db
-      .prepare(
-        `SELECT COUNT(*) AS total,
-                SUM(CASE WHEN status < 400 THEN 1 ELSE 0 END) AS good
-           FROM access_log
-          WHERE client_net = ? AND ts >= ? AND ts < ?`,
-      )
-      .get(target, from, to) as unknown as { total: number; good: number | null };
-    const good = row?.good ?? 0;
-    const total = row?.total ?? 0;
-    return good >= GOOD_HISTORY_MIN_REQUESTS && good * 2 >= total;
   }
 
   /** Send one bundled email for alertable findings whose rule cooldown elapsed. */

@@ -117,6 +117,7 @@ export interface RuleConfig {
   severity: Severity;
   threshold?: number;
   patterns?: string[];
+  instantBan?: boolean;
 }
 
 export interface ThreatConfig {
@@ -130,6 +131,7 @@ export interface ThreatConfig {
     minSeverity: Severity;
     minFindings: number;
     minScore: number;
+    durationsHours: number[];
   };
   blockedPaths: {
     block: boolean;
@@ -146,13 +148,38 @@ export interface Ban {
   rule: string | null;
   auto: boolean;
   createdTs: number;
+  expiresTs: number | null;
+  strikes: number;
   country: string | null;
   city: string | null;
+  /** Requests logged from this actor since the ban (turned away by nginx). */
+  hits: number;
+  hits24h: number;
+  lastHitTs: number | null;
+}
+
+export interface ReloadStatus {
+  pending: boolean;
+  lastReloadTs: number | null;
+  ok: boolean | null;
+  message: string | null;
 }
 
 export interface BansResponse {
   canReload: boolean;
   canWrite: boolean;
+  reload: ReloadStatus;
+  instantRules: string[];
+  durationsHours: number[];
+  summary: {
+    active: number;
+    auto: number;
+    permanent: number;
+    expiringSoon: number;
+    newToday: number;
+    repeatOffenders: number;
+    blockedHits24h: number;
+  };
   bans: Ban[];
 }
 
@@ -160,7 +187,7 @@ export interface DetectorMeta {
   id: string;
   title: string;
   description: string;
-  editable: { threshold: boolean; patterns: boolean };
+  editable: { threshold: boolean; patterns: boolean; instantBan: boolean };
 }
 
 export interface Finding {

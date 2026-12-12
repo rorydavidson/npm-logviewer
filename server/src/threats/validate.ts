@@ -26,6 +26,16 @@ function asStringList(v: unknown, maxItems: number, maxLen: number): string[] {
   return out;
 }
 
+/** Ban lengths in hours: up to 10 steps, each 1 hour to 10 years. */
+function asDurations(v: unknown, fallback: number[]): number[] {
+  if (!Array.isArray(v)) return fallback;
+  return v
+    .map((h) => Math.trunc(Number(h)))
+    .filter((h) => Number.isFinite(h) && h >= 1)
+    .map((h) => Math.min(h, 87_600))
+    .slice(0, 10);
+}
+
 /** Blocked-path patterns in an untrusted config that would be rejected. */
 export function invalidBlockedPatterns(input: unknown): string[] {
   const raw = (input ?? {}) as { blockedPaths?: { patterns?: unknown } };
@@ -64,6 +74,10 @@ export function sanitizeThreatConfig(input: unknown): ThreatConfig {
         ? asStringList(r.patterns ?? def.defaults.patterns, 500, 200)
         : def.defaults.patterns,
     };
+    if (def.instantFields) {
+      rules[id].instantBan =
+        typeof r.instantBan === "boolean" ? r.instantBan : (def.defaults.instantBan ?? false);
+    }
   }
 
   return {
@@ -78,6 +92,7 @@ export function sanitizeThreatConfig(input: unknown): ThreatConfig {
       minSeverity: asSeverity(raw.autoBan?.minSeverity, base.autoBan.minSeverity),
       minFindings: clampInt(raw.autoBan?.minFindings, 1, 1000, base.autoBan.minFindings),
       minScore: clampInt(raw.autoBan?.minScore, 1, 1000, base.autoBan.minScore),
+      durationsHours: asDurations(raw.autoBan?.durationsHours, base.autoBan.durationsHours),
     },
     alertMinSeverity: asSeverity(raw.alertMinSeverity, base.alertMinSeverity),
     alertEmail:

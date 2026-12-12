@@ -252,7 +252,7 @@ Matching is case-insensitive and applies to the path only, not the query string.
 Two switches, both off by default:
 
 - **Block at nginx:** ProxyLogs writes `proxylogs-blocked-paths.conf` (a regex `location` returning 444) and includes it from `server_proxy.conf`, so it applies to **every proxy host** and the request never reaches your app. Only list paths none of your hosts use. If a host has its own regex `location` in its advanced config, that one can take precedence.
-- **Ban immediately:** a client requesting a listed path is banned within seconds of the log line arriving, without waiting for the auto-ban score. Exceptions, private and Cloudflare addresses are still never banned, and log lines older than the detection window are ignored.
+- **Ban immediately:** a client requesting a listed path is banned within seconds of the log line arriving, without waiting for the auto-ban score. These bans follow the same expiry and repeat-offender lengths as other auto-bans, but skip the good-history guard, since listing a path is an explicit decision that nothing legitimate asks for it. Exceptions, private and Cloudflare addresses are still never banned, and log lines older than the detection window are ignored.
 
 Blocked requests are logged with status 444, so they also count towards the malformed-requests detector.
 
@@ -276,6 +276,16 @@ Alerts are sent as formatted **HTML** (with a plain-text fallback) and include, 
 The **Bans** tab maintains a block list of IPs/CIDRs. ProxyLogs enforces it by writing an nginx `deny` snippet (`proxylogs-bans.conf`) into NPM's custom-config directory and ensuring NPM includes it in every proxy host. You can ban manually (the **Ban IP** button on a finding, or the Bans tab), or have it happen automatically.
 
 **Auto-ban** (Threats → Settings → "Auto-ban attackers", on by default): an actor is banned when, within the detection window, it trips at least N distinct findings, the highest is at or above the chosen severity, **and** their combined severity score clears a bar (weights: low 1, medium 3, high 6, critical 10; default minimum 12). Two weak signals can never add up to a ban. Bare IPv6 targets are banned as their whole /64, since a single-address ban is evaded the moment the client rotates to its next privacy address; unbanning any address in the prefix removes that entry.
+
+**Instant ban:** the pattern rules (known exploit paths, injection payloads, payloads in headers, hacking-tool user agents) each have an **Instant ban on match** switch. When it is on, a client is banned within seconds of a matching log line arriving (once it reaches the rule's threshold within the window), instead of waiting for the next detection pass and the score bar. Scanners tend to burst for a few seconds and then move to a new address, so this is what actually catches them. It is on by default for known exploit paths and payloads in headers, and off for injection and user agents, whose patterns are more likely to turn up in legitimate traffic. Instant bans need auto-ban to be on, and respect the exceptions and the good-history guard below.
+
+> **Check your apps first:** the default exploit-path list includes paths a real app might use, such as `/config.json`, `/actuator` or `/solr/`. If one of your hosts serves any of them, remove that pattern (or turn instant ban off for the rule) before relying on it.
+
+**Ban length and repeat offenders:** auto-bans expire. The first lasts 1 day, a repeat offence 7 days, then 30 days, and after that the ban is permanent (Threats → Settings → "Ban length by offence", in hours; leave it empty to make every auto-ban permanent). Offences are remembered for 90 days after the last one, and unbanning by hand wipes the record, on the basis that it was probably a false positive. Expiry keeps the deny list short: IPs used by scanners are often recycled cloud or residential addresses, and a list that only grows makes every request slower to check. Manual bans are permanent unless you pick a length when adding them; **Keep** on the Bans tab makes any expiring ban permanent.
+
+Upgrading from a version without expiry: existing auto-bans are given a lifetime of 30 days from when they were made, with at least a day's grace, so a long-standing list shrinks over the following day or so rather than all at once. Manual bans are left permanent.
+
+The Bans tab shows each ban's trigger, expiry, offence count and how many requests nginx has **turned away** from it since the ban (for single IPv4 addresses and IPv6 /64s), plus totals for the last 24 hours.
 
 Several safeguards mean it will not lock you (or legitimate visitors) out:
 
@@ -303,6 +313,8 @@ Several safeguards mean it will not lock you (or legitimate visitors) out:
      ```
      Do not mount the real `/var/run/docker.sock` into ProxyLogs. Full Docker API access is equivalent to root on the host, so any bug in the viewer would become a host compromise. Even through the proxy, exec access lets ProxyLogs run commands inside the NPM container, so keep the proxy if you enable this.
    - **Manual / passive** — leave it off; bans are written to the file and apply on NPM's next reload or restart. The Bans tab shows which mode is active.
+
+**Reload safety:** every reload runs `nginx -t` first. If the test fails because of a ProxyLogs snippet, that snippet is put back to the last version nginx accepted and the rejected one is not written again, so a bad file can never stop NPM from starting on its next restart. If the test fails for some other reason (your own custom config), ProxyLogs leaves nginx running its current config and shows nginx's error on the Bans tab. Reloads are also rate-limited to one every 15 seconds: each reload starts fresh nginx workers while the old ones drain, so reloading on every single ban during a sustained attack piles up memory. Bans made inside that gap go out together with the next reload. The existing `docker-proxy` allowlist already covers this; no new Docker API access is needed.
 
 ProxyLogs reconciles the deny file with the full ban list on startup and every few minutes, so if a write ever fails (e.g. a permission problem) the file is brought back in sync automatically once the cause is fixed. You can also force it immediately with **Retry now** on the Bans tab. The reconcile is a no-op (no nginx reload) when the file already matches.
 
