@@ -138,6 +138,10 @@ export interface ThreatConfig {
     autoBan: boolean;
     patterns: string[];
   };
+  suggestions: {
+    enabled: boolean;
+    email: boolean;
+  };
   exceptions: string[];
   rules: Record<string, RuleConfig>;
 }
@@ -229,4 +233,53 @@ export interface Filters {
   search?: string;
   country?: string;
   client?: string;
+}
+
+export interface SuggestionEvidence {
+  hits: number;
+  actors: number;
+  flaggedShare?: number;
+  samples: string[];
+  lastTs: number;
+}
+
+export interface Suggestion {
+  id: number;
+  target: "badPaths";
+  pattern: string;
+  source: string;
+  reason: string;
+  evidence: SuggestionEvidence;
+  status: "pending" | "accepted" | "dismissed";
+  createdTs: number;
+  updatedTs: number;
+}
+
+export interface SuggestionSourceState {
+  id: string;
+  fetchedTs: number | null;
+  error: string | null;
+  entries: number;
+}
+
+export interface SuggestionsResponse {
+  enabled: boolean;
+  email: boolean;
+  emailReady: boolean;
+  running: boolean;
+  lastRun: {
+    ts: number;
+    ok: boolean;
+    error: string | null;
+    added: number;
+    sources: SuggestionSourceState[];
+  } | null;
+  sources: Array<{
+    id: string;
+    name: string;
+    homepage: string;
+    licence: string;
+    state: SuggestionSourceState | null;
+  }>;
+  suggestions: Suggestion[];
 }
