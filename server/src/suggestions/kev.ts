@@ -12,7 +12,9 @@ import { fetchText, type LoadCtx, type LoadResult, type Ref, type SourceEntry } 
  * therefore takes a few days; after that a run fetches only newly listed CVEs.
  */
 
-const KEV_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json";
+// CISA's own GitHub copy of the catalogue. Same data as the cisa.gov feed, but
+// cisa.gov's CDN refuses many hosting-provider IP ranges with a 403.
+const KEV_URL = "https://raw.githubusercontent.com/cisagov/kev-data/main/known_exploited_vulnerabilities.json";
 const NUCLEI_RAW = "https://raw.githubusercontent.com/projectdiscovery/nuclei-templates/main/";
 const NUCLEI_INDEX_URL = `${NUCLEI_RAW}cves.json`;
 

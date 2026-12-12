@@ -157,7 +157,7 @@ export const SOURCES: SourceDef[] = [
     name: "Actively exploited CVEs",
     homepage: "https://www.cisa.gov/known-exploited-vulnerabilities-catalog",
     licence: "CISA KEV, public; Nuclei templates, MIT",
-    hosts: ["www.cisa.gov", "raw.githubusercontent.com"],
+    hosts: ["raw.githubusercontent.com"],
     load: loadKevNuclei,
     describe: (e) => {
       const ids = (e.refs ?? []).map((r) => r.id);

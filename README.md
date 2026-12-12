@@ -276,7 +276,7 @@ Accepting adds the pattern to **Known exploit paths**, so it raises findings and
 
 The digest goes to the alert email, so it needs `RESEND_API_KEY`. It links to the Threats tab but cannot approve anything itself: mail security scanners open links in emails to check them, and an approve link would be "clicked" by them.
 
-Network use: a few HTTPS requests a day to `raw.githubusercontent.com` (CRS list, Nuclei index and new templates) and `www.cisa.gov` (KEV catalogue). ETags mean an unchanged list costs almost nothing. The URLs are fixed in the code and nothing about your instance is sent. If a fetch fails, the last good copy is used and the Threats tab says so.
+Network use: a few HTTPS requests a day, all to `raw.githubusercontent.com`: the CRS list, CISA's own copy of the KEV catalogue ([cisagov/kev-data](https://github.com/cisagov/kev-data)), the Nuclei index and new templates. ETags mean an unchanged list costs almost nothing. The URLs are fixed in the code and nothing about your instance is sent. If a fetch fails, the last good copy is used and the Threats tab says so.
 
 ### Email alerts (Resend)
 
