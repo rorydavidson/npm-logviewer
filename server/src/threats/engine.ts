@@ -175,6 +175,7 @@ export class ThreatEngine {
       ...saved,
       autoBan: { ...base.autoBan, ...saved.autoBan },
       blockedPaths: { ...base.blockedPaths, ...saved.blockedPaths },
+      suggestions: { ...base.suggestions, ...saved.suggestions },
       rules: withRuleDefaults({ ...base.rules, ...saved.rules }),
     };
   }

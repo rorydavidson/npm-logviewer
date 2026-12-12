@@ -17,6 +17,8 @@ import { DETECTORS } from "../threats/detectors.js";
 import { invalidBlockedPatterns, sanitizeThreatConfig } from "../threats/validate.js";
 import type { BlockedPaths } from "../threats/blockedPaths.js";
 import type { InstantBanner } from "../threats/instantBan.js";
+import type { SuggestionService, SuggestionStatus } from "../suggestions/service.js";
+import { SOURCES } from "../suggestions/sources.js";
 import { geoForSubject, targetsForSubject } from "../threats/enrich.js";
 import { lookupGeo } from "../ingest/geo.js";
 import type { Severity } from "../threats/types.js";
@@ -39,6 +41,7 @@ export interface AppCtx {
   bans: BanService;
   blockedPaths: BlockedPaths;
   instantBans: InstantBanner;
+  suggestions: SuggestionService;
 }
 
 function num(v: unknown, fallback: number): number {
@@ -57,8 +60,19 @@ export function pageParams(q: Record<string, string>): { limit: number; offset: 
 }
 
 export async function registerRoutes(app: FastifyInstance, ctx: AppCtx): Promise<void> {
-  const { config, store, npm, hosts, watcher, engine, mailer, bans, blockedPaths, instantBans } =
-    ctx;
+  const {
+    config,
+    store,
+    npm,
+    hosts,
+    watcher,
+    engine,
+    mailer,
+    bans,
+    blockedPaths,
+    instantBans,
+    suggestions,
+  } = ctx;
   const db = store.db;
 
   const revocations = new SessionRevocations(db);
@@ -330,6 +344,47 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppCtx): Promise
   app.post("/api/threats/run", async () => {
     await engine.evaluate();
     return { ok: true };
+  });
+
+  // --- rule suggestions ----------------------------------------------------
+  app.get("/api/suggestions", async (req) => {
+    const q = req.query as { status?: string };
+    const status = (["pending", "accepted", "dismissed", "all"] as const).find((s) => s === q.status) ?? "pending";
+    const cfg = engine.getConfig();
+    const last = suggestions.lastRun;
+    return {
+      enabled: cfg.suggestions.enabled,
+      email: cfg.suggestions.email,
+      emailReady: mailer.configured && Boolean(cfg.alertEmail),
+      running: suggestions.running,
+      lastRun: last,
+      sources: SOURCES.map((src) => ({
+        id: src.id,
+        name: src.name,
+        homepage: src.homepage,
+        licence: src.licence,
+        state: last?.sources.find((s) => s.id === src.id) ?? null,
+      })),
+      suggestions: suggestions.list(status as SuggestionStatus | "all"),
+    };
+  });
+
+  app.post("/api/suggestions/run", async () => {
+    const result = await suggestions.run();
+    return { ok: result.ok, result };
+  });
+
+  app.post("/api/suggestions/decide", async (req, reply) => {
+    const { ids, action } = (req.body ?? {}) as { ids?: unknown; action?: unknown };
+    if (action !== "accept" && action !== "dismiss") {
+      return reply.code(400).send({ error: "action must be accept or dismiss" });
+    }
+    const list = Array.isArray(ids)
+      ? ids.map(Number).filter((n) => Number.isInteger(n) && n > 0).slice(0, 500)
+      : [];
+    if (!list.length) return reply.code(400).send({ error: "ids required" });
+    const added = await suggestions.decide(list, action);
+    return { ok: true, added };
   });
 
   // --- ban list ------------------------------------------------------------

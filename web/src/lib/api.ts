@@ -2,6 +2,7 @@ import type {
   AccessRow,
   BansResponse,
   ReloadStatus,
+  SuggestionsResponse,
   CountryStat,
   ErrorRow,
   Filters,
@@ -97,6 +98,16 @@ export const api = {
   testThreatEmail: () =>
     req<{ ok: boolean; error?: string }>("/api/threats/test-email", {
       method: "POST",
+    }),
+
+  suggestions: (status: "pending" | "all" = "pending") =>
+    req<SuggestionsResponse>(`/api/suggestions?status=${status}`),
+  runSuggestions: () =>
+    req<{ ok: boolean }>("/api/suggestions/run", { method: "POST" }),
+  decideSuggestions: (ids: number[], action: "accept" | "dismiss") =>
+    req<{ ok: boolean; added: number }>("/api/suggestions/decide", {
+      method: "POST",
+      body: JSON.stringify({ ids, action }),
     }),
 
   bans: () => req<BansResponse>("/api/bans"),

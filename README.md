@@ -256,6 +256,27 @@ Two switches, both off by default:
 
 Blocked requests are logged with status 444, so they also count towards the malformed-requests detector.
 
+### Daily rule suggestions
+
+Off by default; turn it on from the Threats tab or under Threats → Settings → **Daily rule suggestions**. Once a day ProxyLogs looks for attack paths that are hitting your hosts but that your rules do not catch yet, emails you a digest, and waits for you to approve each one. **Nothing changes until you accept a suggestion.**
+
+It looks at the last 7 days of failed requests in two ways:
+
+- **Trusted list:** the [OWASP Core Rule Set](https://github.com/coreruleset/coreruleset) `restricted-files.data` list (Apache-2.0), about 600 files and folders no site should ever serve (`.dockerenv`, `.terraform/`, `.aws/`, …). A listed entry is suggested only if something has actually requested it from you. Unused entries are never suggested, so the list stays a reference and does not become hundreds of patterns.
+- **Your own logs:** a path that at least 5 different clients asked for, that never succeeded on any host, and where at least 60% of those clients have already been banned for something else. Paths browsers commonly 404 on (`favicon.ico`, `robots.txt`, `.well-known/…`, `sitemap.xml`, …) are never suggested.
+
+Safety checks on every suggestion:
+
+- Anything that returned a success or redirect on any of your hosts in the last 14 days is never suggested.
+- Paths your current rules already catch are ignored.
+- A pattern you dismissed is never suggested again.
+
+Accepting adds the pattern to **Known exploit paths**, so it raises findings and, with instant ban on, bans new requests for it within seconds.
+
+The digest goes to the alert email, so it needs `RESEND_API_KEY`. It links to the Threats tab but cannot approve anything itself: mail security scanners open links in emails to check them, and an approve link would be "clicked" by them.
+
+Network use: one HTTPS request a day to `raw.githubusercontent.com` for the list, with an ETag so an unchanged list costs almost nothing. The URL is fixed in the code and nothing about your instance is sent. If the fetch fails, the last good copy is used and the Threats tab says so.
+
 ### Email alerts (Resend)
 
 1. Set `RESEND_API_KEY` (and optionally `ALERT_FROM`) in the container environment.

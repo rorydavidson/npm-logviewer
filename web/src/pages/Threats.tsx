@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../lib/api";
 import { BannedBadge, ErrorBox, Panel, SeverityBadge, Spinner } from "../components/ui";
+import { SuggestionsPanel } from "../components/Suggestions";
 import { flag, hoursLabel, num, time } from "../lib/format";
 import { subnet64 } from "../lib/net";
 import type {
@@ -188,6 +189,18 @@ export default function Threats() {
           onChange={setConfig}
           onSave={saveConfig}
           onTestEmail={testEmail}
+        />
+      )}
+
+      {config && (
+        <SuggestionsPanel
+          onEnable={async () => {
+            const next = { ...config, suggestions: { ...config.suggestions, enabled: true } };
+            await api.saveThreatConfig(next);
+            setConfig(next);
+            flash("Rule suggestions on: first check runs within the hour, or use Check now");
+          }}
+          onApplied={() => void reload()}
         />
       )}
 
@@ -549,6 +562,46 @@ function SettingsPanel({
           placeholder={"e.g. *.php\nwp-trackback.php\n/wp-admin/*"}
           className="mt-2 w-full rounded border border-gray-700 bg-gray-950 px-2 py-1 font-mono text-xs text-gray-200"
         />
+      </div>
+
+      {/* Rule suggestions */}
+      <div className="mb-4 rounded-lg border border-gray-800 p-3">
+        <div className="text-sm font-medium text-gray-200">Daily rule suggestions</div>
+        <p className="mt-1 text-xs text-gray-500">
+          Once a day, compare the OWASP Core Rule Set list of files no site should serve, and
+          paths only already-banned clients ask for, against your last 7 days of traffic.
+          Anything hitting you that your rules miss is suggested for <em>Known exploit paths</em>.
+          Nothing changes until you accept it. Fetches one public list from GitHub; nothing
+          about your instance is sent.
+        </p>
+        <div className="mt-2 flex flex-wrap gap-4">
+          <label className="flex items-center gap-2 text-xs text-gray-300">
+            <input
+              type="checkbox"
+              checked={config.suggestions.enabled}
+              onChange={(e) =>
+                onChange({
+                  ...config,
+                  suggestions: { ...config.suggestions, enabled: e.target.checked },
+                })
+              }
+            />
+            Run daily
+          </label>
+          <label className="flex items-center gap-2 text-xs text-gray-300">
+            <input
+              type="checkbox"
+              checked={config.suggestions.email}
+              onChange={(e) =>
+                onChange({
+                  ...config,
+                  suggestions: { ...config.suggestions, email: e.target.checked },
+                })
+              }
+            />
+            Email me new suggestions (to the alert address)
+          </label>
+        </div>
       </div>
 
       {/* Exception list */}
