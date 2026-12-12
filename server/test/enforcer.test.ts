@@ -44,6 +44,8 @@ class FakeDocker {
   commands: string[] = [];
   poison: RegExp | null = null;
   fail = false;
+  /** Never answer an attached `nginx -t`, like a proxy that drops the stream. */
+  hangTest = false;
   #execs = new Map<string, string[]>();
   #n = 0;
 
@@ -60,6 +62,7 @@ class FakeDocker {
     return new Promise((r) => this.server.listen(this.socket, r));
   }
   close(): Promise<void> {
+    this.server.closeAllConnections();
     return new Promise((r) => this.server.close(() => r()));
   }
 
@@ -81,6 +84,7 @@ class FakeDocker {
       const cmd = this.#execs.get(start[1]!) ?? [];
       this.commands.push(cmd.join(" "));
       res.setHeader("Content-Type", "application/vnd.docker.raw-stream");
+      if (cmd[1] === "-t" && this.hangTest) return;
       if (cmd[1] === "-t") {
         const bans = fs.readFileSync(path.join(this.customDir, "proxylogs-bans.conf"), "utf8");
         const bad = this.fail || (this.poison !== null && this.poison.test(bans));
@@ -182,6 +186,23 @@ describe("BanEnforcer reloads", () => {
     expect(docker.commands).not.toContain("nginx -s reload");
     expect(enforcer.status.ok).toBe(false);
     expect(enforcer.status.message).toContain("config test failed");
+  });
+
+  it("still reloads when nginx -t output cannot be read", async () => {
+    docker.hangTest = true;
+    const quick = new BanEnforcer({
+      customDir,
+      dockerSocket: docker.socket,
+      npmContainer: "npm-app",
+      log: () => {},
+      minReloadGapMs: 0,
+      dockerTimeoutMs: 200,
+    });
+    await quick.sync(["198.51.100.1"]);
+    await quick.settle();
+    expect(docker.commands.at(-1)).toBe("nginx -s reload");
+    expect(quick.status.ok).toBe(true);
+    expect(quick.status.message).toContain("not pre-checked");
   });
 
   it("reports a missing container", async () => {

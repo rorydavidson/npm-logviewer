@@ -31,6 +31,7 @@ export interface EnforcerOpts {
   npmContainer: string;
   log: (msg: string, extra?: unknown) => void;
   minReloadGapMs?: number;
+  dockerTimeoutMs?: number;
 }
 
 /** Outcome of the most recent nginx reload, for the UI. */
@@ -257,7 +258,9 @@ export class BanEnforcer {
       }
       if (test.verdict === "ok") this.#rememberGood();
 
-      await this.#exec(id, ["nginx", "-s", "reload"]);
+      // Detached: the reload needs no output, and this is the call shape
+      // that has always worked through the socket proxy.
+      await this.#exec(id, ["nginx", "-s", "reload"], { detach: true });
       if (note) this.#setStatus(false, note);
       else if (test.verdict === "unknown") {
         this.#setStatus(true, "Reloaded; nginx -t output could not be read, so the config was not pre-checked");
@@ -321,20 +324,32 @@ export class BanEnforcer {
     }
   }
 
+  /**
+   * Run `nginx -t`. Reading its output needs the exec's attached stream,
+   * which a socket proxy might not pass through; if it cannot be read, the
+   * verdict is "unknown" and the reload goes ahead unchecked, as it did
+   * before tests existed, rather than bans silently never applying.
+   */
   async #nginxTest(id: string): Promise<TestResult> {
-    const output = await this.#exec(id, ["nginx", "-t"]);
-    return { verdict: parseNginxTest(output), output };
+    try {
+      const output = await this.#exec(id, ["nginx", "-t"]);
+      return { verdict: parseNginxTest(output), output };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.#opts.log("ban enforce: could not read nginx -t output", { err: msg });
+      return { verdict: "unknown", output: "" };
+    }
   }
 
   /** Run a command in the NPM container and return its combined output. */
-  async #exec(id: string, cmd: string[]): Promise<string> {
+  async #exec(id: string, cmd: string[], opts: { detach?: boolean } = {}): Promise<string> {
     const exec = await this.#docker<{ Id: string }>(
       "POST",
       `/containers/${encodeURIComponent(id)}/exec`,
       { AttachStdout: true, AttachStderr: true, Cmd: cmd },
     );
     const raw = await this.#dockerRaw("POST", `/exec/${exec.Id}/start`, {
-      Detach: false,
+      Detach: Boolean(opts.detach),
       Tty: false,
     });
     return demuxDockerStream(raw);
@@ -375,7 +390,7 @@ export class BanEnforcer {
           socketPath: this.#opts.dockerSocket,
           method,
           path: urlPath,
-          timeout: DOCKER_TIMEOUT_MS,
+          timeout: this.#opts.dockerTimeoutMs ?? DOCKER_TIMEOUT_MS,
           headers: data
             ? {
                 "Content-Type": "application/json",
