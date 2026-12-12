@@ -163,6 +163,13 @@ export function SuggestionsPanel({
               </span>
             ))}
           </span>
+          {data.sources
+            .filter((s) => s.state?.note)
+            .map((s) => (
+              <span key={`${s.id}-note`}>
+                {s.name}: {s.state?.note}
+              </span>
+            ))}
           {data.email && !data.emailReady && (
             <span className="text-amber-300">Digest emails need RESEND_API_KEY and an alert email.</span>
           )}
@@ -214,7 +221,11 @@ function SuggestionRow({
         <code className="text-sm text-gray-100">{s.pattern}</code>
         <span
           className={`rounded px-1.5 py-0.5 text-xs ${
-            s.source === "local" ? "bg-purple-500/15 text-purple-300" : "bg-blue-500/15 text-blue-300"
+            s.source === "local"
+              ? "bg-purple-500/15 text-purple-300"
+              : s.source === "kev-nuclei"
+                ? "bg-red-500/15 text-red-300"
+                : "bg-blue-500/15 text-blue-300"
           }`}
         >
           {source}
@@ -250,6 +261,23 @@ function SuggestionRow({
       <p className="mt-1 text-xs text-gray-500">{s.reason}</p>
       {e.samples.length > 0 && (
         <p className="mt-1 break-all font-mono text-xs text-gray-500">e.g. {e.samples.slice(0, 3).join("  ·  ")}</p>
+      )}
+      {e.refs && e.refs.length > 0 && (
+        <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-xs">
+          {e.refs.map((r) => (
+            <a
+              key={r.id}
+              href={r.url}
+              target="_blank"
+              rel="noreferrer"
+              title={r.added ? `${r.name} (listed ${r.added})` : r.name}
+              className="text-blue-400 hover:underline"
+            >
+              {r.id}
+              <span className="ml-1 text-gray-500">{r.name}</span>
+            </a>
+          ))}
+        </div>
       )}
     </div>
   );

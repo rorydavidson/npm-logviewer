@@ -260,14 +260,15 @@ Blocked requests are logged with status 444, so they also count towards the malf
 
 Off by default; turn it on from the Threats tab or under Threats → Settings → **Daily rule suggestions**. Once a day ProxyLogs looks for attack paths that are hitting your hosts but that your rules do not catch yet, emails you a digest, and waits for you to approve each one. **Nothing changes until you accept a suggestion.**
 
-It looks at the last 7 days of failed requests in two ways:
+It looks at the last 7 days of failed requests in three ways:
 
 - **Trusted list:** the [OWASP Core Rule Set](https://github.com/coreruleset/coreruleset) `restricted-files.data` list (Apache-2.0), about 600 files and folders no site should ever serve (`.dockerenv`, `.terraform/`, `.aws/`, …). A listed entry is suggested only if something has actually requested it from you. Unused entries are never suggested, so the list stays a reference and does not become hundreds of patterns.
+- **Actively exploited CVEs:** CVEs that [CISA's KEV catalogue](https://www.cisa.gov/known-exploited-vulnerabilities-catalog) confirms are being exploited in the wild, matched with ProjectDiscovery's [Nuclei templates](https://github.com/projectdiscovery/nuclei-templates) (MIT) to get the request paths each exploit uses. About 540 CVEs have a template, giving over 400 distinct paths. As with the CRS list, a path is suggested only when something has requested it from you, and the suggestion lists the CVEs with links to NVD. Paths too generic to mean one exploit on their own (`/api/…`, `/login`, `/autodiscover`, `/index.php`, …) are left out. Templates are downloaded once and cached, up to 250 a day, so the first full download takes three daily runs. After that only newly listed CVEs are fetched.
 - **Your own logs:** a path that at least 5 different clients asked for, that never succeeded on any host, and where at least 60% of those clients have already been banned for something else. Paths browsers commonly 404 on (`favicon.ico`, `robots.txt`, `.well-known/…`, `sitemap.xml`, …) are never suggested.
 
 Safety checks on every suggestion:
 
-- Anything that returned a success or redirect on any of your hosts in the last 14 days is never suggested.
+- Anything that exists on one of your hosts is never suggested. That means it returned a success, a redirect, 401 (needs a login) or 405 (wrong method) in the last 14 days. 403 does not count, because that is what nginx sends banned clients.
 - Paths your current rules already catch are ignored.
 - A pattern you dismissed is never suggested again.
 
@@ -275,7 +276,7 @@ Accepting adds the pattern to **Known exploit paths**, so it raises findings and
 
 The digest goes to the alert email, so it needs `RESEND_API_KEY`. It links to the Threats tab but cannot approve anything itself: mail security scanners open links in emails to check them, and an approve link would be "clicked" by them.
 
-Network use: one HTTPS request a day to `raw.githubusercontent.com` for the list, with an ETag so an unchanged list costs almost nothing. The URL is fixed in the code and nothing about your instance is sent. If the fetch fails, the last good copy is used and the Threats tab says so.
+Network use: a few HTTPS requests a day to `raw.githubusercontent.com` (CRS list, Nuclei index and new templates) and `www.cisa.gov` (KEV catalogue). ETags mean an unchanged list costs almost nothing. The URLs are fixed in the code and nothing about your instance is sent. If a fetch fails, the last good copy is used and the Threats tab says so.
 
 ### Email alerts (Resend)
 

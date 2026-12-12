@@ -568,11 +568,12 @@ function SettingsPanel({
       <div className="mb-4 rounded-lg border border-gray-800 p-3">
         <div className="text-sm font-medium text-gray-200">Daily rule suggestions</div>
         <p className="mt-1 text-xs text-gray-500">
-          Once a day, compare the OWASP Core Rule Set list of files no site should serve, and
-          paths only already-banned clients ask for, against your last 7 days of traffic.
-          Anything hitting you that your rules miss is suggested for <em>Known exploit paths</em>.
-          Nothing changes until you accept it. Fetches one public list from GitHub; nothing
-          about your instance is sent.
+          Once a day, compare your last 7 days of traffic with the OWASP Core Rule Set list of
+          files no site should serve, exploit paths for CVEs CISA lists as actively exploited
+          (from Nuclei templates), and paths only already-banned clients ask for. Anything
+          hitting you that your rules miss is suggested for <em>Known exploit paths</em>.
+          Nothing changes until you accept it. Fetches public lists from cisa.gov and GitHub;
+          nothing about your instance is sent.
         </p>
         <div className="mt-2 flex flex-wrap gap-4">
           <label className="flex items-center gap-2 text-xs text-gray-300">

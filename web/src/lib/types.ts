@@ -241,6 +241,8 @@ export interface SuggestionEvidence {
   flaggedShare?: number;
   samples: string[];
   lastTs: number;
+  /** E.g. the CVEs that use this path. */
+  refs?: Array<{ id: string; name: string; url: string; added?: string }>;
 }
 
 export interface Suggestion {
@@ -259,6 +261,7 @@ export interface SuggestionSourceState {
   id: string;
   fetchedTs: number | null;
   error: string | null;
+  note?: string | null;
   entries: number;
 }
 
