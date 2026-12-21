@@ -124,6 +124,29 @@ export class BanStore {
     this.#db.prepare(`DELETE FROM ban_strike WHERE ip = ?`).run(ip);
   }
 
+  /** Remember that an operator lifted the ban on this target at `now`. */
+  recordLift(ip: string, now: number): void {
+    this.#db
+      .prepare(
+        `INSERT INTO ban_lift (ip, lifted_ts) VALUES (?, ?)
+         ON CONFLICT(ip) DO UPDATE SET lifted_ts = excluded.lifted_ts`,
+      )
+      .run(ip, now);
+  }
+
+  clearLift(ip: string): void {
+    this.#db.prepare(`DELETE FROM ban_lift WHERE ip = ?`).run(ip);
+  }
+
+  /** Lifts newer than `since`, as target -> lifted_ts. Older ones are deleted. */
+  lifts(since: number): Map<string, number> {
+    this.#db.prepare(`DELETE FROM ban_lift WHERE lifted_ts < ?`).run(since);
+    const rows = this.#db
+      .prepare(`SELECT ip, lifted_ts AS ts FROM ban_lift`)
+      .all() as unknown as Array<{ ip: string; ts: number }>;
+    return new Map(rows.map((r) => [r.ip, r.ts]));
+  }
+
   /** Delete bans whose expiry has passed. Returns how many were lifted. */
   removeExpired(now: number): number {
     const r = this.#db

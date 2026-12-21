@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { api } from "../lib/api";
 import { ErrorBox, Kpi, Panel, Spinner } from "../components/ui";
 import { flag, hoursLabel, num, relTime, time } from "../lib/format";
+import { unbanMessage } from "../lib/unban";
 import type { Ban, BansResponse } from "../lib/types";
 
 const PAGE = 100;
@@ -58,6 +59,8 @@ export default function Bans() {
   const [newIp, setNewIp] = useState("");
   const [newHours, setNewHours] = useState<number | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
+  /** An address that is still blocked by a range ban after an unban. */
+  const [covered, setCovered] = useState<{ ip: string; ranges: string[] } | null>(null);
   const [view, setView] = useState<View>("all");
   const [sort, setSort] = useState<Sort>("newest");
   const [query, setQuery] = useState("");
@@ -83,9 +86,9 @@ export default function Bans() {
 
   useEffect(() => setShown(PAGE), [view, sort, query]);
 
-  const flash = (m: string) => {
+  const flash = (m: string, ms = 3000) => {
     setMsg(m);
-    setTimeout(() => setMsg(null), 3000);
+    setTimeout(() => setMsg(null), ms);
   };
 
   const add = async () => {
@@ -101,8 +104,15 @@ export default function Bans() {
     }
   };
 
-  const unban = async (ip: string) => {
-    await api.unbanIp(ip);
+  const unban = async (ip: string, covering = false) => {
+    try {
+      const r = await api.unbanIp(ip.trim(), covering);
+      flash(unbanMessage(ip.trim(), r), 8000);
+      setCovered(r.stillCoveredBy.length ? { ip: ip.trim(), ranges: r.stillCoveredBy } : null);
+      if (r.removed.length) setNewIp("");
+    } catch (e) {
+      flash(e instanceof Error ? `Unban failed: ${e.message}` : "Unban failed");
+    }
     void reload();
   };
 
@@ -151,6 +161,25 @@ export default function Bans() {
       {msg && (
         <div className="rounded-lg border border-teal-500/40 bg-teal-500/15 px-4 py-2 text-sm text-teal-200">
           {msg}
+        </div>
+      )}
+
+      {covered && (
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-900/60 bg-amber-950/30 px-4 py-2 text-sm text-amber-300">
+          <span>
+            {covered.ip} is still blocked by {covered.ranges.join(", ")}. Lifting{" "}
+            {covered.ranges.length === 1 ? "that range" : "those ranges"} unbans every
+            address in {covered.ranges.length === 1 ? "it" : "them"}.
+          </span>
+          <button
+            onClick={() => unban(covered.ip, true)}
+            className="rounded border border-amber-700 px-2 py-0.5 text-xs hover:bg-amber-900/40"
+          >
+            Unban {covered.ranges.length === 1 ? "range" : "ranges"} too
+          </button>
+          <button onClick={() => setCovered(null)} className="text-xs text-amber-400/70 hover:text-amber-200">
+            Dismiss
+          </button>
         </div>
       )}
 
@@ -241,6 +270,7 @@ export default function Bans() {
               onChange={(e) => setNewIp(e.target.value)}
               onKeyDown={(e) => e.key === "Enter" && add()}
               placeholder="IP or CIDR"
+              aria-label="IP or CIDR to ban or unban"
               className="w-36 rounded-md border border-gray-700 bg-gray-900 px-2 py-1 text-xs text-gray-200 outline-none focus:border-blue-500"
             />
             <select
@@ -260,6 +290,13 @@ export default function Bans() {
               className="rounded-lg bg-red-600/80 px-3 py-1.5 text-xs font-medium text-white hover:bg-red-600"
             >
               Ban
+            </button>
+            <button
+              onClick={() => newIp.trim() && unban(newIp)}
+              title="Lift any ban on this address now, wherever it is in the list"
+              className="rounded-lg border border-gray-600 px-3 py-1.5 text-xs font-medium text-gray-200 hover:bg-gray-800"
+            >
+              Unban
             </button>
           </div>
         }

@@ -133,4 +133,12 @@ CREATE TABLE IF NOT EXISTS ban_strike (
   strikes INTEGER NOT NULL,
   last_ts INTEGER NOT NULL
 );
+
+-- When an operator last lifted a ban on each target. Auto-ban ignores
+-- evidence logged before this, so an unbanned client is not banned again
+-- on the next detection cycle for traffic it sent while it was banned.
+CREATE TABLE IF NOT EXISTS ban_lift (
+  ip        TEXT PRIMARY KEY,
+  lifted_ts INTEGER NOT NULL
+);
 `;

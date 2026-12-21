@@ -1,6 +1,7 @@
 import type {
   AccessRow,
   BansResponse,
+  UnbanResponse,
   ReloadStatus,
   SuggestionsResponse,
   CountryStat,
@@ -116,10 +117,12 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ ip, reason, durationHours: durationHours ?? null }),
     }),
-  unbanIp: (ip: string) =>
-    req<{ ok: boolean }>(`/api/bans/${encodeURIComponent(ip)}`, {
-      method: "DELETE",
-    }),
+  /** `covering` also lifts any range ban the address sits in. */
+  unbanIp: (ip: string, covering = false) =>
+    req<UnbanResponse>(
+      `/api/bans/${encodeURIComponent(ip)}${covering ? "?covering=1" : ""}`,
+      { method: "DELETE" },
+    ),
   syncBans: () =>
     req<{ ok: boolean; canWrite: boolean; canReload: boolean; reload: ReloadStatus }>("/api/bans/sync", {
       method: "POST",

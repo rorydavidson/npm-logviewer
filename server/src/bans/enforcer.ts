@@ -68,6 +68,8 @@ export class BanEnforcer {
   #timer: NodeJS.Timeout | null = null;
   #running: Promise<void> | null = null;
   #dirty = false;
+  /** The queued reload is for an operator action: skip the minimum gap. */
+  #urgent = false;
   #lastAttempt = 0;
   #status: EnforcerStatus = { pending: false, lastReloadTs: null, ok: null, message: null };
 
@@ -95,8 +97,13 @@ export class BanEnforcer {
     return { ...this.#status, pending: this.#status.pending || this.#running !== null };
   }
 
-  /** Write the deny file from the current list and queue a reload. */
-  async sync(ips: string[]): Promise<void> {
+  /**
+   * Write the deny file from the current list and queue a reload. `urgent`
+   * reloads as soon as any running reload finishes instead of waiting out the
+   * minimum gap: for an operator's own ban or unban, which they expect to
+   * apply now and which are too rare to cause reload churn.
+   */
+  async sync(ips: string[], opts: { urgent?: boolean } = {}): Promise<void> {
     const { customDir, log } = this.#opts;
     try {
       fs.mkdirSync(customDir, { recursive: true });
@@ -111,7 +118,7 @@ export class BanEnforcer {
     this.#ensureInclude(NPM_INCLUDE_PATH, INCLUDE_LINE);
     // Skip the write + reload when nothing changed, so repeated syncs (boot,
     // reconcile, batched bans) cost nothing under a sustained attack.
-    if (this.#write(target, body)) this.#queueReload();
+    if (this.#write(target, body)) this.#queueReload(opts.urgent);
   }
 
   /**
@@ -134,6 +141,17 @@ export class BanEnforcer {
   /** Queue a reload regardless of whether anything changed. */
   requestReload(): void {
     this.#queueReload();
+  }
+
+  /**
+   * Resolve once no reload is queued or running, or after `timeoutMs`,
+   * whichever comes first. Unlike settle(), it does not jump the queue.
+   */
+  async waitIdle(timeoutMs: number): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while ((this.#timer || this.#running) && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 50));
+    }
   }
 
   /** Resolves once any queued or running reload has finished. For tests and shutdown. */
@@ -202,12 +220,21 @@ export class BanEnforcer {
 
   // --- reload queue ---------------------------------------------------------
 
-  #queueReload(): void {
+  #queueReload(urgent = false): void {
     if (!this.canReload) return;
     this.#dirty = true;
     this.#status.pending = true;
-    if (this.#timer || this.#running) return; // picked up when that finishes
-    const wait = Math.max(0, this.#lastAttempt + this.#minGap - Date.now());
+    if (urgent) this.#urgent = true;
+    if (this.#running) return; // picked up when that finishes
+    if (this.#timer) {
+      if (!urgent) return; // already queued
+      // Pull a queued reload forward rather than wait out the gap.
+      clearTimeout(this.#timer);
+      this.#timer = null;
+    }
+    const wait = this.#urgent
+      ? 0
+      : Math.max(0, this.#lastAttempt + this.#minGap - Date.now());
     this.#timer = setTimeout(() => {
       this.#timer = null;
       void this.#runReload();
@@ -218,7 +245,7 @@ export class BanEnforcer {
   #runReload(): Promise<void> {
     this.#running ??= this.#testAndReload().finally(() => {
       this.#running = null;
-      if (this.#dirty) this.#queueReload();
+      if (this.#dirty) this.#queueReload(this.#urgent);
       else this.#status.pending = false;
     });
     return this.#running;
@@ -227,6 +254,7 @@ export class BanEnforcer {
   async #testAndReload(): Promise<void> {
     const { log } = this.#opts;
     this.#dirty = false;
+    this.#urgent = false;
     this.#lastAttempt = Date.now();
     try {
       const id = await this.#resolveContainer();
