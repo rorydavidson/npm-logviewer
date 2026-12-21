@@ -13,6 +13,7 @@ import type { AccessEntry, ErrorEntry } from "../types.js";
 import type { ThreatEngine } from "../threats/engine.js";
 import type { Mailer } from "../threats/mailer.js";
 import type { BanService } from "../bans/service.js";
+import { isValidBanTarget } from "../bans/store.js";
 import { DETECTORS } from "../threats/detectors.js";
 import { invalidBlockedPatterns, sanitizeThreatConfig } from "../threats/validate.js";
 import type { BlockedPaths } from "../threats/blockedPaths.js";
@@ -446,10 +447,31 @@ export async function registerRoutes(app: FastifyInstance, ctx: AppCtx): Promise
     return { ok: true, expiresTs: result.expiresTs ?? null };
   });
 
-  app.delete("/api/bans/:ip", async (req) => {
+  // Lift a ban and report whether nginx has actually stopped enforcing it.
+  // ?covering=1 also lifts any range ban the address sits in (e.g. its /24).
+  app.delete("/api/bans/:ip", async (req, reply) => {
     const { ip } = req.params as { ip: string };
-    await bans.unban(ip);
-    return { ok: true };
+    const { covering } = (req.query ?? {}) as { covering?: string };
+    if (!isValidBanTarget(ip)) return reply.code(400).send({ error: "not a valid IP or CIDR" });
+    const started = Date.now();
+    const result = await bans.unban(ip, { covering: covering === "1" || covering === "true" });
+    // Give the (unthrottled) reload a moment so the answer can say "done"
+    // rather than "queued". A slow Docker socket just returns early.
+    if (result.removed.length && bans.canReload) await bans.waitForReload(8_000);
+    const status = bans.status;
+    return {
+      ok: true,
+      ...result,
+      canReload: bans.canReload,
+      // In force at nginx now: a reload finished after the change and passed.
+      applied:
+        result.removed.length > 0 &&
+        bans.canReload &&
+        !status.pending &&
+        status.ok === true &&
+        (status.lastReloadTs ?? 0) >= started,
+      reload: status,
+    };
   });
 
   // Re-write the nginx deny file from the full list (e.g. after fixing perms).

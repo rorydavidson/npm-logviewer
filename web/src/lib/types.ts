@@ -169,6 +169,18 @@ export interface ReloadStatus {
   message: string | null;
 }
 
+export interface UnbanResponse {
+  ok: boolean;
+  /** Ban entries actually removed (a bare IPv6 address lifts its /64). */
+  removed: string[];
+  /** Range bans still in force over the address. */
+  stillCoveredBy: string[];
+  canReload: boolean;
+  /** nginx has reloaded since the change, so the client is let through now. */
+  applied: boolean;
+  reload: ReloadStatus;
+}
+
 export interface BansResponse {
   canReload: boolean;
   canWrite: boolean;

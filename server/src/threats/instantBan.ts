@@ -27,6 +27,8 @@ interface PendingBan {
   rule: string;
   /** Blocked paths are an explicit operator decision; rules get the history guard. */
   checkHistory: boolean;
+  /** When the triggering request was logged. */
+  ts: number;
 }
 
 /**
@@ -112,6 +114,10 @@ export class InstantBanner {
 
     const actor = ipv6Subnet(e.client) ?? e.client;
     if (this.#pending.has(actor)) return;
+    // Traffic from before an operator's unban (log tailing can lag) is
+    // forgiven, not grounds to ban again.
+    const lifted = this.#bans.liftedAt(actor);
+    if (lifted !== null && e.ts <= lifted) return;
 
     if (blockedOn && this.#blockedPaths.matches(e.uri)) {
       const path = this.#blockedPaths.pathOf(e.uri);
@@ -120,6 +126,7 @@ export class InstantBanner {
         reason: `blocked path: ${path.slice(0, 120)}`,
         rule: "blockedPath",
         checkHistory: false,
+        ts: e.ts,
       });
       return;
     }
@@ -128,22 +135,30 @@ export class InstantBanner {
     for (const rule of this.#rules) {
       const hit = rule.fields.find((f) => e[f] && rule.matches(e[f]));
       if (!hit) continue;
-      if (!this.#reachedThreshold(rule, actor, e.ts, windowMs)) continue;
+      if (!this.#reachedThreshold(rule, actor, e.ts, windowMs, lifted)) continue;
       this.#queue(actor, {
         client: e.client,
         reason: `instant: ${rule.title}: ${e[hit].slice(0, 120)}`,
         rule: rule.id,
         checkHistory: true,
+        ts: e.ts,
       });
       return;
     }
   }
 
-  #reachedThreshold(rule: InstantRule, actor: string, ts: number, windowMs: number): boolean {
+  #reachedThreshold(
+    rule: InstantRule,
+    actor: string,
+    ts: number,
+    windowMs: number,
+    liftedTs: number | null,
+  ): boolean {
     if (rule.threshold <= 1) return true;
     const key = `${rule.id}|${actor}`;
     let c = this.#counts.get(key);
-    if (!c || ts - c.first > windowMs) {
+    // A count started before an unban includes forgiven hits: start over.
+    if (!c || ts - c.first > windowMs || (liftedTs !== null && c.first <= liftedTs)) {
       if (!c && this.#counts.size >= MAX_COUNTERS) this.#pruneCounts(ts, windowMs);
       c = { n: 0, first: ts };
       this.#counts.set(key, c);
@@ -182,6 +197,9 @@ export class InstantBanner {
     const banned: Record<string, number> = {};
     for (const [actor, p] of batch) {
       if (isBanned(p.client)) continue;
+      // Unbanned by the operator after this was queued.
+      const lifted = this.#bans.liftedAt(actor);
+      if (lifted !== null && p.ts <= lifted) continue;
       if (p.checkHistory && hasGoodHistory(this.#db, actor, this.#cfg.windowMinutes, now)) {
         this.#log("instant ban skipped", {
           ip: actor,

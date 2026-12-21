@@ -309,6 +309,10 @@ Upgrading from a version without expiry: existing auto-bans are given a lifetime
 
 The Bans tab shows each ban's trigger, expiry, offence count and how many requests nginx has **turned away** from it since the ban (for single IPv4 addresses and IPv6 /64s), plus totals for the last 24 hours.
 
+**Unbanning:** type an address into the box on the Bans tab and press **Unban**, or use **Unban** on a ban's row or on a finding. It finds the ban wherever it is in the list (a bare IPv6 address lifts its /64) and reloads nginx straight away, skipping the reload rate limit that batches automatic bans. The message says whether nginx has actually reloaded, so "applies now" means the client is already let through. If the address has no ban of its own but sits inside a range ban, you are told which range, with an option to lift it too.
+
+An unban sticks: auto-ban and instant ban ignore anything the client sent before it, including the 403s nginx returned while it was banned, so it is not banned again on the next detection pass. Fresh misbehaviour after the unban still counts. To exempt an address for good, add it to the exceptions instead. Banning it again by hand cancels the unban.
+
 Several safeguards mean it will not lock you (or legitimate visitors) out:
 
 - Trusted (exception-list) and private addresses are never banned. Add your own IP or home prefix to the exceptions for a hard guarantee.

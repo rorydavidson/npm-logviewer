@@ -314,6 +314,11 @@ export class ThreatEngine {
       if (score < minScore) continue;
       const members = [...agg.members];
       if (members.every((m) => isBanned(m))) continue;
+      // The operator unbanned this actor during the window: what we see may be
+      // the very traffic they forgave (or the 403s nginx sent it while it was
+      // banned). Wait until the window holds only post-unban traffic.
+      const lifted = bans.liftedAt(target);
+      if (lifted !== null && lifted > now - cfg.windowMinutes * 60_000) continue;
       if (hasGoodHistory(this.#db, target, cfg.windowMinutes, now)) {
         this.#onLog("auto-ban skipped", {
           ip: target,

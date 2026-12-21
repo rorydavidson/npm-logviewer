@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../lib/api";
+import { unbanMessage } from "../lib/unban";
 import { BannedBadge, ErrorBox, Panel, SeverityBadge, Spinner } from "../components/ui";
 import { SuggestionsPanel } from "../components/Suggestions";
 import { flag, hoursLabel, num, time } from "../lib/format";
@@ -115,8 +116,11 @@ export default function Threats() {
     }
   };
   const unbanIp = async (ip: string) => {
-    await api.unbanIp(ip);
-    flash(`${ip} unbanned`);
+    try {
+      flash(unbanMessage(ip, await api.unbanIp(ip)));
+    } catch (e) {
+      flash(e instanceof Error ? `Unban failed: ${e.message}` : "Unban failed");
+    }
     void reload();
   };
 
